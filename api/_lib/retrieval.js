@@ -1,0 +1,429 @@
+// Deterministic retrieval for the portfolio chatbot.
+//
+// The portfolio data is small (~25 logical chunks), so instead of sending
+// all of Data.js to the model on every turn we build compact text chunks
+// once and send only: a small always-on core profile + the chunks that
+// match the question. No embeddings, no vector DB, no extra API call.
+//
+// Private fields (phone, date of birth, postal code) and display-only
+// fields (image/icon URLs) are never put into a chunk.
+
+import {
+  Bio,
+  skills,
+  education,
+  experience,
+  projects,
+  certifications,
+} from "../../src/data/Data.js";
+
+const MAX_CHUNKS = 4;
+const MAX_CHUNK_CHARS = 3200; // retrieved chunks only, core excluded
+const MAX_HISTORY_MESSAGES = 6;
+const MAX_HISTORY_CHARS = 3000;
+const MAX_MESSAGE_CHARS = 600;
+const MAX_QUESTION_CHARS = 1000;
+
+const STOPWORDS = new Set([
+  "the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "with",
+  "is", "are", "was", "were", "what", "which", "who", "where", "when",
+  "how", "does", "did", "do", "he", "his", "him", "about", "tell", "me",
+  "please", "can", "you", "i", "want", "know", "give", "show", "list",
+  "any", "some", "more", "it", "its", "that", "this", "there", "have",
+  "has", "had", "use", "used", "using", "make", "made", "build", "built",
+]);
+
+const normalize = (text) =>
+  String(text || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9+#. ]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+const squash = (text) => normalize(text).replace(/[^a-z0-9]/g, "");
+
+const tokensOf = (text) =>
+  normalize(text)
+    .split(" ")
+    .filter((t) => t.length > 2 && !STOPWORDS.has(t));
+
+const slug = (text) =>
+  normalize(text).replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+
+// ---------------------------------------------------------------- chunks
+
+function coreProfile() {
+  const allSkillNames = skills.flatMap((cat) => cat.skills.map((s) => s.name));
+  const preferred = [
+    "React Js", "Next Js", "React Native", "Node Js", "Express Js",
+    "MongoDB", "Postgresql", "Tailwind CSS", "TypeScript",
+  ];
+  const coreStack = preferred.filter((name) =>
+    allSkillNames.some((s) => normalize(s) === normalize(name)),
+  );
+
+  return [
+    `Name: ${Bio.name}`,
+    `Roles: ${Bio.roles.join(", ")}`,
+    `Location: ${Bio.location.city}, ${Bio.location.province}, ${Bio.location.country}`,
+    `Core stack: ${coreStack.join(", ")}`,
+    `Email: ${Bio.email}`,
+    `GitHub: ${Bio.github}`,
+    `LinkedIn: ${Bio.linkedin}`,
+    `Resume: ${Bio.resume}`,
+    `Project titles: ${projects.map((p) => p.title).join("; ")}`,
+  ].join("\n");
+}
+
+function buildChunks() {
+  const chunks = [];
+
+  chunks.push({
+    id: "bio",
+    text: [
+      `About ${Bio.name}: ${Bio.description}`,
+      `Roles: ${Bio.roles.join(", ")}`,
+      `Location: ${Bio.location.city}, ${Bio.location.province}, ${Bio.location.country}`,
+      `Email: ${Bio.email} | GitHub: ${Bio.github} | LinkedIn: ${Bio.linkedin}`,
+      `Resume: ${Bio.resume}`,
+      `Twitter/X: ${Bio.twitter} | Instagram: ${Bio.insta} | Facebook: ${Bio.facebook}`,
+    ].join("\n"),
+    keywords: [
+      { text: Bio.name, weight: 15 },
+      { text: "about", weight: 6 },
+      { text: "contact", weight: 10 },
+      { text: "email", weight: 10 },
+      { text: "resume cv", weight: 10 },
+      { text: "hire", weight: 8 },
+      { text: "location live based from", weight: 8 },
+      { text: Bio.location.city, weight: 10 },
+      ...Bio.roles.map((r) => ({ text: r, weight: 6 })),
+    ],
+  });
+
+  for (const cat of skills) {
+    chunks.push({
+      id: `skills-${slug(cat.title)}`,
+      text:
+        `${cat.title} skills: ` +
+        cat.skills
+          .map((s) => `${s.name} (level ${s.skillLevel}/100, ${s.skillExperience})`)
+          .join(", "),
+      keywords: [
+        { text: cat.title, weight: 10 },
+        ...cat.skills.map((s) => ({ text: s.name, weight: 14 })),
+      ],
+    });
+  }
+
+  chunks.push({
+    id: "skills-index",
+    text:
+      "All skills by category:\n" +
+      skills
+        .map((cat) => `${cat.title}: ${cat.skills.map((s) => s.name).join(", ")}`)
+        .join("\n"),
+    keywords: [{ text: "skills tech stack technologies expertise", weight: 10 }],
+  });
+
+  for (const job of experience) {
+    chunks.push({
+      id: `experience-${slug(job.company)}`,
+      text: [
+        `Experience: ${job.role} at ${job.company} (${job.date})`,
+        job.desc,
+        `Skills used: ${job.skills.join(", ")}`,
+      ].join("\n"),
+      keywords: [
+        { text: job.company, weight: 16 },
+        { text: job.role, weight: 8 },
+        { text: "experience job work internship career", weight: 8 },
+        ...job.skills.map((s) => ({ text: s, weight: 5 })),
+      ],
+    });
+  }
+
+  for (const edu of education) {
+    chunks.push({
+      id: "education",
+      text: [
+        `Education: ${edu.degree}, ${edu.school} (${edu.date}, ${edu.status}, ${edu.grade})`,
+        edu.desc,
+      ].join("\n"),
+      keywords: [
+        { text: edu.school, weight: 14 },
+        { text: edu.degree, weight: 10 },
+        { text: "education degree university study cgpa graduated college", weight: 10 },
+        { text: "uet taxila", weight: 12 },
+      ],
+    });
+  }
+
+  chunks.push({
+    id: "certifications",
+    text:
+      "Certifications:\n" +
+      certifications
+        .map((c) => `- ${c.title}, ${c.school} (${c.date}): ${c.desc}`)
+        .join("\n"),
+    keywords: [
+      { text: "certification certificate course certified", weight: 12 },
+      ...certifications.map((c) => ({ text: c.title, weight: 12 })),
+      ...certifications.map((c) => ({ text: c.school, weight: 8 })),
+    ],
+  });
+
+  for (const project of projects) {
+    chunks.push({
+      id: `project-${slug(project.title)}`,
+      text: [
+        `Project: ${project.title} | Category: ${project.category} | Duration: ${project.duration || "not stated"}`,
+        `Description: ${project.description}`,
+        `Tech/tags: ${(project.tags || []).join(", ")}`,
+        project.features?.length
+          ? `Features: ${project.features.join("; ")}`
+          : null,
+        project.challenges ? `Challenges: ${project.challenges}` : null,
+        project.link ? `Link: ${project.link}` : null,
+      ]
+        .filter(Boolean)
+        .join("\n"),
+      keywords: [
+        { text: project.title, weight: 24 },
+        { text: squash(project.title), weight: 24 },
+        ...(project.tags || []).map((t) => ({ text: t, weight: 6 })),
+        { text: project.category, weight: 5 },
+        ...tokensOf(`${project.description} ${(project.features || []).join(" ")}`)
+          .slice(0, 40)
+          .map((t) => ({ text: t, weight: 1 })),
+      ],
+    });
+  }
+
+  chunks.push({
+    id: "projects-index",
+    text:
+      "All projects (title | category | tech):\n" +
+      projects
+        .map((p) => `- ${p.title} | ${p.category} | ${(p.tags || []).join(", ")}`)
+        .join("\n"),
+    keywords: [{ text: "projects portfolio work built apps", weight: 8 }],
+  });
+
+  return chunks;
+}
+
+const CHUNKS = buildChunks();
+const CORE = coreProfile();
+const byId = (id) => CHUNKS.find((c) => c.id === id);
+
+// -------------------------------------------------------------- retrieval
+
+function scoreChunk(chunk, query, queryTokens, querySquashed) {
+  let score = 0;
+  for (const { text, weight } of chunk.keywords) {
+    const phrase = normalize(text);
+    if (!phrase) continue;
+    if (phrase.includes(" ")) {
+      // Multi-word keyword: count it when most of its words appear, or
+      // when the squashed form matches (e.g. "getroofed" -> "Get Roofed").
+      const words = phrase.split(" ").filter((w) => w.length > 2);
+      const hits = words.filter((w) => queryTokens.has(w)).length;
+      if (words.length && hits >= Math.ceil(words.length / 2)) {
+        score += weight * (hits / words.length);
+      } else if (squash(phrase).length > 4 && querySquashed.includes(squash(phrase))) {
+        score += weight;
+      }
+    } else if (queryTokens.has(phrase) || query.includes(phrase)) {
+      score += weight;
+    }
+  }
+  return score;
+}
+
+function filteredProjectsIndex(filterFn, label) {
+  const matched = projects.filter(filterFn);
+  if (!matched.length) return null;
+  return {
+    id: `projects-index-${slug(label)}`,
+    text:
+      `${label} projects (title | category | tech):\n` +
+      matched
+        .map((p) => `- ${p.title} | ${p.category} | ${(p.tags || []).join(", ")}`)
+        .join("\n"),
+  };
+}
+
+const CATEGORY_FILTERS = [
+  { label: "AI", words: ["ai", "artificial intelligence", "machine learning", "ml"],
+    test: (p) => p.isAi || /ai/i.test(p.category || "") },
+  { label: "Mobile app", words: ["mobile", "android", "ios", "phone app"],
+    test: (p) => /mobile/i.test(p.category || "") },
+  { label: "Web app", words: ["web", "website", "web app"],
+    test: (p) => /web/i.test(p.category || "") },
+  { label: "Game", words: ["game", "games"],
+    test: (p) => /game/i.test(p.category || "") },
+  { label: "Animation", words: ["animation", "animated", "gsap"],
+    test: (p) => /animation/i.test(p.category || "") },
+];
+
+function intentChunks(query) {
+  const q = ` ${query} `;
+  const has = (...words) => words.some((w) => q.includes(` ${w}`) || query.includes(w));
+
+  // "Which projects use React?" / "AI projects list" -> filtered index.
+  if (has("project", "projects", "app", "apps", "built", "portfolio")) {
+    for (const filter of CATEGORY_FILTERS) {
+      if (filter.words.some((w) => query.includes(w))) {
+        const chunk = filteredProjectsIndex(filter.test, filter.label);
+        if (chunk) return [chunk];
+      }
+    }
+    const allTags = [...new Set(projects.flatMap((p) => p.tags || []))];
+    const tag = allTags.find(
+      (t) => normalize(t).length > 2 && query.includes(normalize(t)),
+    );
+    if (tag) {
+      const chunk = filteredProjectsIndex(
+        (p) => (p.tags || []).some((t) => normalize(t) === normalize(tag)),
+        tag,
+      );
+      if (chunk) return [chunk];
+    }
+    if (has("all", "list", "show", "which", "what")) {
+      return [byId("projects-index")];
+    }
+  }
+
+  if (has("certification", "certifications", "certificate", "certificates", "course", "courses")) {
+    return [byId("certifications")];
+  }
+  if (has("education", "degree", "university", "study", "studied", "cgpa", "graduated", "college", "uet")) {
+    return [byId("education")];
+  }
+  if (has("experience", "internship", "intern", "job", "career", "worked", "company")) {
+    return CHUNKS.filter((c) => c.id.startsWith("experience-"));
+  }
+
+  // Specific skill named -> its category chunk. General skills -> index.
+  const namedSkill = skills
+    .flatMap((cat) => cat.skills.map((s) => ({ cat, name: s.name })))
+    .find(({ name }) => query.includes(normalize(name)));
+  if (has("skill", "skills", "tech stack", "technologies", "expertise", "languages", "frameworks", "tools", "know", "good at", "experience with")) {
+    if (namedSkill) return [byId(`skills-${slug(namedSkill.cat.title)}`)];
+    const namedCategory = skills.find((cat) =>
+      query.includes(normalize(cat.title).replace("other ", "")),
+    );
+    if (namedCategory) return [byId(`skills-${slug(namedCategory.title)}`)];
+    return [byId("skills-index")];
+  }
+  if (namedSkill && has("level", "years", "proficient", "expert")) {
+    return [byId(`skills-${slug(namedSkill.cat.title)}`)];
+  }
+
+  if (has("contact", "email", "resume", "cv", "hire", "reach", "linkedin", "github",
+          "location", "live", "lives", "based", "from", "who is", "about him", "introduce")) {
+    return [byId("bio")];
+  }
+
+  return null;
+}
+
+export function retrieveChunks(question, previousUserText = "") {
+  const q = normalize(question);
+
+  // Follow-ups like "what tech did it use?" need the previous question
+  // to know which project "it" is.
+  const isFollowUp =
+    q.split(" ").length <= 8 &&
+    /\b(it|that|this|more|features|tech|challenges|duration|link|details)\b/.test(q);
+  const effectiveQuery =
+    isFollowUp && previousUserText
+      ? `${normalize(previousUserText)} ${q}`
+      : q;
+
+  const intent = intentChunks(effectiveQuery);
+  if (intent) return intent.filter(Boolean);
+
+  const queryTokens = new Set(tokensOf(effectiveQuery));
+  const querySquashed = squash(effectiveQuery);
+
+  const scored = CHUNKS
+    .filter((c) => c.id !== "projects-index" && c.id !== "skills-index")
+    .map((chunk) => ({
+      chunk,
+      score: scoreChunk(chunk, effectiveQuery, queryTokens, querySquashed),
+    }))
+    .filter(({ score }) => score >= 8)
+    .sort((a, b) => b.score - a.score);
+
+  const selected = [];
+  let chars = 0;
+  for (const { chunk } of scored) {
+    if (selected.length >= MAX_CHUNKS) break;
+    if (selected.length && chars + chunk.text.length > MAX_CHUNK_CHARS) continue;
+    selected.push(chunk);
+    chars += chunk.text.length;
+  }
+  return selected;
+}
+
+// ------------------------------------------------------------ prompt build
+
+export function buildSystemPrompt(question, previousUserText = "") {
+  const chunks = retrieveChunks(question, previousUserText);
+  const today = new Date().toISOString().slice(0, 10);
+
+  const prompt = [
+    `You are the portfolio assistant for ${Bio.name}. Answer only questions about his professional background, skills, education, projects and experience, using only the data below.`,
+    `Rules: be concise and selective, answer the specific thing asked, do not dump whole sections. If the answer is not in the data, say "I'm not sure about that." If asked about unrelated topics, politely decline and redirect to his work. You may suggest a related question. Today: ${today}.`,
+    "",
+    "CORE PROFILE:",
+    CORE,
+    ...(chunks.length
+      ? ["", "RELEVANT DATA:", ...chunks.map((c) => c.text)]
+      : []),
+  ].join("\n");
+
+  return { prompt, chunkIds: chunks.map((c) => c.id) };
+}
+
+// ---------------------------------------------------------- message intake
+
+const GREETING_PREFIX = "Hi! I'm here to help you learn about";
+
+export function sanitizeMessages(messages) {
+  if (!Array.isArray(messages)) return { history: [], question: "", previousUserText: "" };
+
+  const cleaned = messages
+    .map((msg) => {
+      const role =
+        msg?.sender === "user" || msg?.role === "user" ? "user" : "model";
+      const text = String(msg?.text ?? msg?.content ?? "").trim();
+      return { role, text };
+    })
+    .filter((m) => m.text && !m.text.startsWith(GREETING_PREFIX));
+
+  const userMessages = cleaned.filter((m) => m.role === "user");
+  const question = (userMessages.at(-1)?.text || "").slice(0, MAX_QUESTION_CHARS);
+  const previousUserText = userMessages.at(-2)?.text || "";
+
+  // Keep only the recent tail, newest first while filling the budget.
+  const tail = cleaned.slice(-MAX_HISTORY_MESSAGES);
+  const kept = [];
+  let chars = 0;
+  for (let i = tail.length - 1; i >= 0; i--) {
+    const isQuestion = i === tail.length - 1 && tail[i].role === "user";
+    const text = tail[i].text.slice(
+      0,
+      isQuestion ? MAX_QUESTION_CHARS : MAX_MESSAGE_CHARS,
+    );
+    if (kept.length && chars + text.length > MAX_HISTORY_CHARS) break;
+    kept.unshift({ role: tail[i].role, text });
+    chars += text.length;
+  }
+
+  return { history: kept, question, previousUserText };
+}
+
+export const __test = { CHUNKS, CORE, buildChunks };

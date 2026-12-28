@@ -1,128 +1,89 @@
 import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
 import { SystemMessage, HumanMessage, AIMessage } from "@langchain/core/messages";
-import { Bio, skills, education, experience, projects, certifications } from "../src/data/Data.js";
+import { buildSystemPrompt, sanitizeMessages } from "./_lib/retrieval.js";
 
-// Keys live ONLY on the server now. No VITE_ prefix, so they never reach the browser.
+// Keys live ONLY on the server. No VITE_ prefix, so they never reach the browser.
 const API_KEYS = [
   process.env.GEMINI_API_KEY_1,
   process.env.GEMINI_API_KEY_2,
-];
+].filter(Boolean);
 
-let currentKeyIndex = 0;
-let model = null;
-
-const portfolioData = { Bio, skills, education, experience, projects, certifications };
-
-const createSystemPrompt = () => `You are an AI assistant for ${
-  portfolioData.Bio.name
-}'s portfolio website. You should ONLY answer questions related to ${portfolioData.Bio.name}'s professional background, education, skills, projects, and work experience based on the following data:
-
-PERSONAL INFO:
-${JSON.stringify(portfolioData.Bio, null, 2)}
-
-SKILLS:
-${JSON.stringify(portfolioData.skills, null, 2)}
-
-EDUCATION:
-${JSON.stringify(portfolioData.education, null, 2)}
-
-WORK EXPERIENCE:
-${JSON.stringify(portfolioData.experience, null, 2)}
-
-PROJECTS:
-${JSON.stringify(portfolioData.projects, null, 2)}
-
-CERTIFICATIONS: 
-${JSON.stringify(portfolioData.certifications, null, 2)}
-
-INSTRUCTIONS:
-- Answer questions about ${portfolioData.Bio.name}'s background, skills, education, projects, and professional experience
-- Be conversational and helpful
-- If asked about topics unrelated to ${portfolioData.Bio.name}'s professional profile, politely decline and redirect to relevant topics
-- Keep responses concise, to the point but informative.
-- Give selective answers based on the data provided. Dont tell about the whole section if they ask about a specific part. For example, if you're asked, where i live, keep it to the point and say Wah cantt,Pakistan. Then ask if they want more information. Dont tell them about the time zone, it is not relevant. If you don't know the answer, say "I'm not sure about that."
-- You can suggest related questions about his work or skills
-
-Today: ${new Date()},`;
-
-const getModel = () => {
-  if (!model) {
-    const apiKey = API_KEYS[currentKeyIndex];
-    if (!apiKey) {
-      throw new Error(`Gemini API Key missing for index: ${currentKeyIndex}`);
-    }
-    model = new ChatGoogleGenerativeAI({
-      apiKey: apiKey,
-      model: "gemini-2.5-flash",
-    });
-  }
-  return model;
-};
-
-const convertToLangchainMessages = (messages) => {
-  if (!messages || !Array.isArray(messages)) return [];
-
-  const mapped = messages.map((msg) => {
-    const isUser = msg.sender === "user" || msg.role === "user";
-    const text = msg.text || msg.content || String(msg);
-    return isUser ? new HumanMessage(text) : new AIMessage(text);
+// The system prompt is built per question: a small core profile plus only
+// the data chunks that match the question (see api/_lib/retrieval.js).
+// History is capped server-side, so a client cannot inflate token use by
+// sending a huge conversation.
+const createModel = (apiKey) =>
+  new ChatGoogleGenerativeAI({
+    apiKey,
+    model: "gemini-2.5-flash",
+    temperature: 0.3,
+    maxOutputTokens: 400,
+    // Factual Q&A over supplied data does not need deep thinking tokens.
+    thinkingConfig: { thinkingBudget: 0 },
   });
 
-  return [new SystemMessage(createSystemPrompt()), ...mapped];
-};
+const isQuotaError = (error) =>
+  error?.status === 429 ||
+  error?.message?.includes("429") ||
+  error?.message?.includes("Quota");
 
-const rotateKeyAndRetry = async (langchainMessages) => {
-  const startKeyIndex = currentKeyIndex;
-
-  for (let i = 1; i < API_KEYS.length; i++) {
-    currentKeyIndex = (startKeyIndex + i) % API_KEYS.length;
-    model = null;
-
-    try {
-      const currentModel = getModel();
-      const response = await currentModel.invoke(langchainMessages);
-      return response.content;
-    } catch (error) {
-      const isQuotaError =
-        error.status === 429 ||
-        error.message?.includes("429") ||
-        error.message?.includes("Quota");
-      if (!isQuotaError) throw error;
-    }
+const contentToText = (content) => {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => (typeof part === "string" ? part : part?.text || ""))
+      .join("");
   }
-
-  currentKeyIndex = startKeyIndex;
-  model = null;
-  throw new Error("All API keys have reached their quota limits.");
+  return String(content ?? "");
 };
 
 export default async function handler(req, res) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
   }
-
-  const langchainMessages = convertToLangchainMessages(req.body.messages);
-
-  try {
-    const currentModel = getModel();
-    const response = await currentModel.invoke(langchainMessages);
-    return res.status(200).json({ reply: response.content });
-  } catch (error) {
-    const isQuotaError =
-      error.status === 429 ||
-      error.message?.includes("429") ||
-      error.message?.includes("Quota");
-
-    if (isQuotaError) {
-      try {
-        const reply = await rotateKeyAndRetry(langchainMessages);
-        return res.status(200).json({ reply });
-      } catch (retryError) {
-        console.error("Retry failed:", retryError);
-      }
-    } else {
-      console.error("Chat error:", error);
-    }
+  if (!API_KEYS.length) {
+    console.error("Chat error: no Gemini API key configured");
     return res.status(500).json({ error: "Chat failed" });
   }
+
+  const { history, question, previousUserText } = sanitizeMessages(
+    req.body?.messages,
+  );
+  if (!question) {
+    return res.status(400).json({ error: "No question provided" });
+  }
+
+  const { prompt, chunkIds } = buildSystemPrompt(question, previousUserText);
+  const langchainMessages = [
+    new SystemMessage(prompt),
+    ...history.map((msg) =>
+      msg.role === "user" ? new HumanMessage(msg.text) : new AIMessage(msg.text),
+    ),
+  ];
+
+  let lastError = null;
+  for (const apiKey of API_KEYS) {
+    try {
+      const response = await createModel(apiKey).invoke(langchainMessages);
+      // Size/usage logging only, never the user's text.
+      console.log(
+        "chat ok",
+        JSON.stringify({
+          chunks: chunkIds,
+          promptChars: prompt.length,
+          historyMessages: history.length,
+          inputTokens: response.usage_metadata?.input_tokens ?? null,
+          outputTokens: response.usage_metadata?.output_tokens ?? null,
+        }),
+      );
+      return res.status(200).json({ reply: contentToText(response.content) });
+    } catch (error) {
+      lastError = error;
+      if (!isQuotaError(error)) break;
+      // Quota hit on this key: fall through and try the next one.
+    }
+  }
+
+  console.error("Chat error:", lastError?.message || lastError);
+  return res.status(500).json({ error: "Chat failed" });
 }

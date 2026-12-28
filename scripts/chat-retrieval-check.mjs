@@ -1,0 +1,89 @@
+// Retrieval eval for the portfolio chatbot. No API key needed.
+// Run: node scripts/chat-retrieval-check.mjs
+//
+// Each case checks that the right chunk(s) are retrieved and that the
+// system prompt stays small. The old prompt (full pretty-printed Data.js)
+// was 25,572 chars on every turn.
+
+import {
+  buildSystemPrompt,
+  sanitizeMessages,
+} from "../api/_lib/retrieval.js";
+
+const cases = [
+  // [question, previousUserText, expected chunk id substring]
+  ["Tell me about Get Roofed", "", "project-get-roofed"],
+  ["What is ScreenSenseAI?", "", "project-screensenseai-fyp"],
+  ["What tech did it use?", "Tell me about Get Roofed", "project-get-roofed"],
+  ["Tell me more about its features", "What is DocMind AI?", "project-docmind-ai"],
+  ["Compare WealthBrain AI and Get Roofed", "", "project-wealthbrain-ai"],
+  ["List all his projects", "", "projects-index"],
+  ["Which AI projects has he built?", "", "projects-index-ai"],
+  ["Show me his mobile apps", "", "projects-index-mobile-app"],
+  ["Which projects use React Native?", "", "projects-index-react-native"],
+  ["What are his skills?", "", "skills-index"],
+  ["How good is he at React Js?", "", "skills-frontend"],
+  ["What backend technologies does he know?", "", "skills-backend"],
+  ["Tell me about his work experience", "", "experience-blink-consolidate"],
+  ["Where did he do his internship?", "", "experience-"],
+  ["What is his education?", "", "education"],
+  ["What is his CGPA?", "", "education"],
+  ["Does he have any certifications?", "", "certifications"],
+  ["How can I contact him?", "", "bio"],
+  ["Where does he live?", "", "bio"],
+  ["Who is Ahsin?", "", "bio"],
+  ["What is the capital of France?", "", null], // core only, model declines
+  ["What is his favourite food?", "", null], // core only, not in data
+];
+
+let failures = 0;
+let totalChars = 0;
+
+for (const [question, previous, expected] of cases) {
+  const { prompt, chunkIds } = buildSystemPrompt(question, previous);
+  totalChars += prompt.length;
+  const ok =
+    expected === null
+      ? chunkIds.length === 0
+      : chunkIds.some((id) => id.includes(expected));
+  const small = prompt.length < 6000;
+  if (!ok || !small) failures++;
+  console.log(
+    `${ok && small ? "PASS" : "FAIL"}  ${String(prompt.length).padStart(5)} chars  ` +
+      `[${chunkIds.join(", ") || "core only"}]  ${question}`,
+  );
+}
+
+// Private / display-only data must never reach the prompt.
+const { prompt: fullPrompt } = buildSystemPrompt("Tell me everything about Ahsin");
+for (const forbidden of ["+92", "17th August", "47040", "/projects/", "upload.wikimedia"]) {
+  if (fullPrompt.includes(forbidden)) {
+    failures++;
+    console.log(`FAIL  prompt leaks forbidden content: ${forbidden}`);
+  }
+}
+
+// History caps: greeting dropped, tail kept, sizes bounded.
+const longHistory = [
+  { sender: "model", text: "Hi! I'm here to help you learn about Ahsin Ali's professional background" },
+  ...Array.from({ length: 30 }, (_, i) => ({
+    sender: i % 2 ? "model" : "user",
+    text: `message ${i} `.repeat(100),
+  })),
+  { sender: "user", text: "What are his skills?" },
+];
+const { history, question } = sanitizeMessages(longHistory);
+const historyChars = history.reduce((sum, m) => sum + m.text.length, 0);
+if (history.length > 6 || historyChars > 3600 || question !== "What are his skills?") {
+  failures++;
+  console.log(`FAIL  history caps: ${history.length} msgs, ${historyChars} chars`);
+} else {
+  console.log(`PASS  history caps: ${history.length} msgs, ${historyChars} chars`);
+}
+
+console.log(
+  `\nAverage prompt: ${Math.round(totalChars / cases.length)} chars ` +
+    `(~${Math.round(totalChars / cases.length / 4)} tokens est.) vs old 25,572 chars (~6,400 tokens est.)`,
+);
+console.log(failures ? `\n${failures} failure(s)` : "\nAll checks passed");
+process.exit(failures ? 1 : 0);
