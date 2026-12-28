@@ -124,7 +124,8 @@ if (!tooLong.questionTooLong) {
   const { prompt } = buildSystemPrompt("What tech in that?", []);
   const ok =
     prompt.includes("STRICT RULE - never guess") &&
-    prompt.includes("ask exactly one short specifying question");
+    prompt.includes("ask exactly one short specifying question") &&
+    prompt.includes("main topic of the recent conversation");
   if (!ok) failures++;
   console.log(`${ok ? "PASS" : "FAIL"}  strict clarify instruction in prompt`);
 }
