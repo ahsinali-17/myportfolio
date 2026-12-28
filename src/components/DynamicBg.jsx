@@ -1,8 +1,9 @@
-import { useRef } from "react";
+import { lazy, Suspense, useRef } from "react";
 import { useGSAP } from "@gsap/react";
 import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
-import InteractiveCanvas from "./InteractiveCanvas";
+// Lazy: three.js loads after first paint, not in the initial bundle.
+const InteractiveCanvas = lazy(() => import("./InteractiveCanvas"));
 
 gsap.registerPlugin(ScrollTrigger);
 
@@ -16,16 +17,16 @@ const DynamicBg = () => {
       ).matches;
       if (reduceMotion) {
         gsap.set(".dyn-blob-1", {
-          x: () => window.innerWidth * 0.1,
-          y: () => window.innerHeight * 0.1,
+          left: "10vw",
+          top: "10vh",
           scale: 1,
-          "--blob-color": "#5eead4",
+          backgroundColor: "var(--color-primary)",
         });
         gsap.set(".dyn-blob-2", {
-          x: () => window.innerWidth * 0.6,
-          y: () => window.innerHeight * 0.6,
+          left: "60vw",
+          top: "60vh",
           scale: 1,
-          "--blob-color": "#f6a66d",
+          backgroundColor: "var(--color-secondary)",
         });
         return;
       }
@@ -73,36 +74,36 @@ const DynamicBg = () => {
 
       function transitionToState(state) {
         gsap.to(".dyn-blob-1", {
-          x: () => (window.innerWidth * state.blob1.left) / 100,
-          y: () => (window.innerHeight * state.blob1.top) / 100,
+          left: `${state.blob1.left}vw`,
+          top: `${state.blob1.top}vh`,
           scale: state.blob1.scale,
-          "--blob-color": state.blob1.color,
+          backgroundColor: state.blob1.color,
           duration: 2.2,
           ease: "power2.out",
           overwrite: "auto",
         });
 
         gsap.to(".dyn-blob-2", {
-          x: () => (window.innerWidth * state.blob2.left) / 100,
-          y: () => (window.innerHeight * state.blob2.top) / 100,
+          left: `${state.blob2.left}vw`,
+          top: `${state.blob2.top}vh`,
           scale: state.blob2.scale,
-          "--blob-color": state.blob2.color,
+          backgroundColor: state.blob2.color,
           duration: 2.2,
           ease: "power2.out",
           overwrite: "auto",
         });
       }
 
-      // Idle Mode animation (pages without sections, e.g. /chat).
-      // Each blob reschedules only itself; the old version scheduled
-      // both from both onComplete handlers and doubled forever.
+      // Idle Mode animation. Each blob reschedules only itself; the
+      // old version scheduled both from both onComplete handlers and
+      // doubled the tween count forever on /chat.
       const idleColors = ["#5eead4", "#f6a66d", "#fca5a5", "#86efac"];
       const animateIdleBlob = (selector, minDur, maxDur) => {
         gsap.to(selector, {
-          x: () => (window.innerWidth * gsap.utils.random(10, 85)) / 100,
-          y: () => (window.innerHeight * gsap.utils.random(10, 85)) / 100,
+          left: `${gsap.utils.random(10, 85)}vw`,
+          top: `${gsap.utils.random(10, 85)}vh`,
           scale: gsap.utils.random(0.8, 1.4),
-          "--blob-color": gsap.utils.random(idleColors),
+          backgroundColor: gsap.utils.random(idleColors),
           duration: gsap.utils.random(minDur, maxDur),
           ease: "sine.inOut",
           onComplete: () => animateIdleBlob(selector, minDur, maxDur),
@@ -154,27 +155,14 @@ const DynamicBg = () => {
       ref={containerRef}
       className="fixed inset-0 z-[-20] overflow-hidden pointer-events-none select-none w-screen h-screen"
     >
-      {/* Dynamic Blobs: radial gradient instead of a 130-150px blur
-          filter, which repainted a huge area on low-end GPUs. */}
-      <div
-        className="dyn-blob-1 absolute w-[600px] h-[600px] rounded-full opacity-25 will-change-transform left-0 top-0"
-        style={{
-          "--blob-color": "#5eead4",
-          background:
-            "radial-gradient(circle, var(--blob-color) 0%, transparent 70%)",
-        }}
-      ></div>
-      <div
-        className="dyn-blob-2 absolute w-[700px] h-[700px] rounded-full opacity-20 will-change-transform left-0 top-0"
-        style={{
-          "--blob-color": "#f6a66d",
-          background:
-            "radial-gradient(circle, var(--blob-color) 0%, transparent 70%)",
-        }}
-      ></div>
+      {/* Dynamic Blobs */}
+      <div className="dyn-blob-1 absolute w-[350px] h-[350px] rounded-full bg-[var(--color-primary)] opacity-20 blur-[130px] will-change-transform left-0 top-0"></div>
+      <div className="dyn-blob-2 absolute w-[400px] h-[400px] rounded-full bg-[var(--color-secondary)] opacity-15 blur-[150px] will-change-transform left-0 top-0"></div>
 
-      {/* Interactive 2D starfield (was React Three Fiber) */}
-      <InteractiveCanvas />
+      {/* Interactive 3D Particles (lazy-loaded) */}
+      <Suspense fallback={null}>
+        <InteractiveCanvas />
+      </Suspense>
     </div>
   );
 };
