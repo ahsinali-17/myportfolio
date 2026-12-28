@@ -8,6 +8,7 @@
 import {
   buildSystemPrompt,
   sanitizeMessages,
+  CLARIFY_REPLY,
 } from "../api/_lib/retrieval.js";
 
 const cases = [
@@ -16,6 +17,9 @@ const cases = [
   ["What is ScreenSenseAI?", "", "project-screensenseai-fyp"],
   ["What tech did it use?", "Tell me about Get Roofed", "project-get-roofed"],
   ["Tell me more about its features", "What is DocMind AI?", "project-docmind-ai"],
+  // 3-question chain: the project name is two questions back.
+  ["Common features of that?", ["Tell me about GetRoofed", "What tech is used in that?"], "project-get-roofed"],
+  ["And its challenges?", ["Tell me about DocMind AI", "What tech in that?", "Common features of that?"], "project-docmind-ai"],
   ["Compare WealthBrain AI and Get Roofed", "", "project-wealthbrain-ai"],
   ["List all his projects", "", "projects-index"],
   ["Which AI projects has he built?", "", "projects-index-ai"],
@@ -79,6 +83,110 @@ if (history.length > 6 || historyChars > 3600 || question !== "What are his skil
   console.log(`FAIL  history caps: ${history.length} msgs, ${historyChars} chars`);
 } else {
   console.log(`PASS  history caps: ${history.length} msgs, ${historyChars} chars`);
+}
+
+// Unclear pronoun reference -> clarification, never a guess.
+const unclear = buildSystemPrompt("What tech did it use?", []);
+if (!unclear.needsClarification || !CLARIFY_REPLY.includes("Which project")) {
+  failures++;
+  console.log("FAIL  unclear follow-up should need clarification");
+} else {
+  console.log("PASS  unclear follow-up asks for clarification");
+}
+
+// Entity named only in the model's previous answer still resolves.
+const fromModelAnswer = buildSystemPrompt("Common features of that?", [
+  "Tell me about your best app",
+  "Get Roofed is a real estate mobile app.",
+  "What tech did it use?",
+  "The Get Roofed app used React Native and Supabase.",
+]);
+if (!fromModelAnswer.chunkIds.includes("project-get-roofed")) {
+  failures++;
+  console.log("FAIL  entity from model answer should resolve");
+} else {
+  console.log("PASS  entity from model answer resolves");
+}
+
+// Over-long question is flagged so the API can return 413.
+const tooLong = sanitizeMessages([
+  { sender: "user", text: "x".repeat(1500) },
+]);
+if (!tooLong.questionTooLong) {
+  failures++;
+  console.log("FAIL  over-long question not flagged");
+} else {
+  console.log("PASS  over-long question flagged");
+}
+
+// The strict no-guessing instruction must reach the model on every turn.
+{
+  const { prompt } = buildSystemPrompt("What tech in that?", []);
+  const ok =
+    prompt.includes("STRICT RULE - never guess") &&
+    prompt.includes("ask exactly one short specifying question");
+  if (!ok) failures++;
+  console.log(`${ok ? "PASS" : "FAIL"}  strict clarify instruction in prompt`);
+}
+
+// Full conversation chains across every topic, not just projects.
+// Each turn must retrieve the right chunk; model answers are realistic
+// (they name the topic, as real answers do).
+const chains = {
+  skills: [
+    ["What are Ahsin's skills?", "skills-index"],
+    ["How good is he at React Js?", "skills-frontend"],
+    ["And backend?", "skills-backend"],
+    ["Does he know TypeScript?", "skills-languages"],
+    ["How many years?", "skills-languages"],
+    ["How much experience does he have with React Js?", "skills-frontend"],
+  ],
+  education: [
+    ["Where did he study?", "education"],
+    ["What was his CGPA?", "education"],
+    ["Which subjects did he take in that?", "education"],
+    ["When did he graduate?", "education"],
+  ],
+  certificates: [
+    ["Does he have any certifications?", "certifications"],
+    ["Which one is about AI?", "certifications"],
+    ["Tell me about the LangGraph one", "certifications"],
+    ["When did he get that?", "certifications"],
+  ],
+  experience: [
+    ["Where has he worked?", "experience-"],
+    ["What did he do there?", "experience-"],
+    ["Tell me about Blink Consolidate", "experience-blink-consolidate"],
+    ["How long was that?", "experience-blink-consolidate"],
+    ["What skills did he use there?", "experience-blink-consolidate"],
+  ],
+  contact: [
+    ["How can I contact him?", "bio"],
+    ["What is his LinkedIn?", "bio"],
+    ["And his GitHub?", "bio"],
+    ["Where does he live?", "bio"],
+  ],
+  projectsTopicSwitch: [
+    ["Tell me about DocMind AI", "project-docmind-ai"],
+    ["What tech in that?", "project-docmind-ai"],
+    ["Common features of that?", "project-docmind-ai"],
+    ["What are his skills?", "skills-index"],
+  ],
+};
+
+for (const [name, turns] of Object.entries(chains)) {
+  const msgs = [];
+  for (const [question, expected] of turns) {
+    msgs.push({ sender: "user", text: question });
+    const { contextTexts } = sanitizeMessages(msgs);
+    const { chunkIds } = buildSystemPrompt(question, contextTexts);
+    const ok = chunkIds.some((id) => id.includes(expected));
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"}  [${name}] ${question} -> [${chunkIds.join(", ")}]`,
+    );
+    msgs.push({ sender: "model", text: `(answer about ${expected})` });
+  }
 }
 
 console.log(

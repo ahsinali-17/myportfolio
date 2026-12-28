@@ -30,7 +30,7 @@ const STOPWORDS = new Set([
   "how", "does", "did", "do", "he", "his", "him", "about", "tell", "me",
   "please", "can", "you", "i", "want", "know", "give", "show", "list",
   "any", "some", "more", "it", "its", "that", "this", "there", "have",
-  "has", "had", "use", "used", "using", "make", "made", "build", "built",
+  "has", "had", "use", "used", "using", "make", "made", "build", "built", "get",
 ]);
 
 const normalize = (text) =>
@@ -93,9 +93,9 @@ function buildChunks() {
       { text: "about", weight: 6 },
       { text: "contact", weight: 10 },
       { text: "email", weight: 10 },
-      { text: "resume cv", weight: 10 },
+      { text: "resume cv", weight: 10, list: true },
       { text: "hire", weight: 8 },
-      { text: "location live based from", weight: 8 },
+      { text: "location live based from", weight: 8, list: true },
       { text: Bio.location.city, weight: 10 },
       ...Bio.roles.map((r) => ({ text: r, weight: 6 })),
     ],
@@ -123,7 +123,7 @@ function buildChunks() {
       skills
         .map((cat) => `${cat.title}: ${cat.skills.map((s) => s.name).join(", ")}`)
         .join("\n"),
-    keywords: [{ text: "skills tech stack technologies expertise", weight: 10 }],
+    keywords: [{ text: "skills tech stack technologies expertise", weight: 10, list: true }],
   });
 
   for (const job of experience) {
@@ -137,7 +137,7 @@ function buildChunks() {
       keywords: [
         { text: job.company, weight: 16 },
         { text: job.role, weight: 8 },
-        { text: "experience job work internship career", weight: 8 },
+        { text: "experience job work internship career worked", weight: 8, list: true },
         ...job.skills.map((s) => ({ text: s, weight: 5 })),
       ],
     });
@@ -153,8 +153,8 @@ function buildChunks() {
       keywords: [
         { text: edu.school, weight: 14 },
         { text: edu.degree, weight: 10 },
-        { text: "education degree university study cgpa graduated college", weight: 10 },
-        { text: "uet taxila", weight: 12 },
+        { text: "education degree university study cgpa graduated graduate graduation college subjects coursework", weight: 10, list: true },
+        { text: "uet taxila", weight: 12, list: true },
       ],
     });
   }
@@ -167,7 +167,7 @@ function buildChunks() {
         .map((c) => `- ${c.title}, ${c.school} (${c.date}): ${c.desc}`)
         .join("\n"),
     keywords: [
-      { text: "certification certificate course certified", weight: 12 },
+      { text: "certification certificate course certified certifications certificates", weight: 12, list: true },
       ...certifications.map((c) => ({ text: c.title, weight: 12 })),
       ...certifications.map((c) => ({ text: c.school, weight: 8 })),
     ],
@@ -207,7 +207,7 @@ function buildChunks() {
       projects
         .map((p) => `- ${p.title} | ${p.category} | ${(p.tags || []).join(", ")}`)
         .join("\n"),
-    keywords: [{ text: "projects portfolio work built apps", weight: 8 }],
+    keywords: [{ text: "projects portfolio work built apps", weight: 8, list: true }],
   });
 
   return chunks;
@@ -219,19 +219,42 @@ const byId = (id) => CHUNKS.find((c) => c.id === id);
 
 // -------------------------------------------------------------- retrieval
 
+const GENERIC_WORDS = new Set([
+  "project", "skills", "developer", "application", "certificate",
+  "certification", "experience", "education", "university", "stack",
+  "frontend", "backend", "mobile", "website", "system", "platform",
+]);
+
 function scoreChunk(chunk, query, queryTokens, querySquashed) {
   let score = 0;
-  for (const { text, weight } of chunk.keywords) {
+  for (const { text, weight, list } of chunk.keywords) {
     const phrase = normalize(text);
     if (!phrase) continue;
+    if (list) {
+      // Word-list keyword: any one word matching counts in full.
+      if (phrase.split(" ").some((w) => queryTokens.has(w))) score += weight;
+      continue;
+    }
     if (phrase.includes(" ")) {
-      // Multi-word keyword: count it when most of its words appear, or
-      // when the squashed form matches (e.g. "getroofed" -> "Get Roofed").
-      const words = phrase.split(" ").filter((w) => w.length > 2);
-      const hits = words.filter((w) => queryTokens.has(w)).length;
-      if (words.length && hits >= Math.ceil(words.length / 2)) {
-        score += weight * (hits / words.length);
-      } else if (squash(phrase).length > 4 && querySquashed.includes(squash(phrase))) {
+      const words = phrase
+        .split(" ")
+        .filter((w) => w.length > 2 && !STOPWORDS.has(w));
+      const hits = words.filter((w) => queryTokens.has(w));
+      if (words.length && hits.length === words.length) {
+        score += weight;
+      } else if (
+        hits.some((w) => w.length >= 6 && !GENERIC_WORDS.has(w))
+      ) {
+        // One distinctive word of a title is enough ("LangGraph" alone
+        // means the LangGraph certificate), but a generic word is not
+        // ("get" alone must not match "Get Roofed").
+        score += weight * 0.75;
+      } else if (words.length >= 4 && hits.length >= Math.ceil(words.length / 2)) {
+        score += weight * (hits.length / words.length);
+      } else if (
+        squash(phrase).length > 4 &&
+        querySquashed.includes(squash(phrase))
+      ) {
         score += weight;
       }
     } else if (queryTokens.has(phrase) || query.includes(phrase)) {
@@ -295,10 +318,21 @@ function intentChunks(query) {
     }
   }
 
+  // "Experience with React" is a skills question, not a jobs question.
+  const namedSkillEarly = skills
+    .flatMap((cat) => cat.skills.map((s) => ({ cat, name: s.name })))
+    .find(({ name }) => query.includes(normalize(name)));
+  if (
+    namedSkillEarly &&
+    has("experience", "years", "level", "good", "proficient", "expert", "know")
+  ) {
+    return [byId(`skills-${slug(namedSkillEarly.cat.title)}`)];
+  }
+
   if (has("certification", "certifications", "certificate", "certificates", "course", "courses")) {
     return [byId("certifications")];
   }
-  if (has("education", "degree", "university", "study", "studied", "cgpa", "graduated", "college", "uet")) {
+  if (has("education", "degree", "university", "study", "studied", "cgpa", "graduated", "graduate", "graduation", "college", "uet", "subjects", "coursework")) {
     return [byId("education")];
   }
   if (has("experience", "internship", "intern", "job", "career", "worked", "company")) {
@@ -329,21 +363,41 @@ function intentChunks(query) {
   return null;
 }
 
-export function retrieveChunks(question, previousUserText = "") {
+export const isFollowUpQuestion = (question) => {
   const q = normalize(question);
-
-  // Follow-ups like "what tech did it use?" need the previous question
-  // to know which project "it" is.
-  const isFollowUp =
+  return (
     q.split(" ").length <= 8 &&
-    /\b(it|that|this|more|features|tech|challenges|duration|link|details)\b/.test(q);
+    /\b(it|that|this|more|features|tech|challenges|duration|link|details|one|ones|there|years|long|level|another|other|first|second|last|same|them|those)\b/.test(q)
+  );
+};
+
+export function retrieveChunks(question, contextTexts = []) {
+  const q = normalize(question);
+  const previous = Array.isArray(contextTexts)
+    ? contextTexts
+    : [contextTexts];
+
+  // Follow-ups like "what tech did it use?" need earlier messages to know
+  // which project "it" is. Use the recent conversation (user questions and
+  // model answers), not just the immediate previous question: in a chain
+  // ("Tell me about GetRoofed" -> "What tech in that?" -> "Common features
+  // of that?") the project name is two questions back, and the immediate
+  // previous question has no name in it. Model answers count too, because
+  // they usually name the project even when the user never did.
   const effectiveQuery =
-    isFollowUp && previousUserText
-      ? `${normalize(previousUserText)} ${q}`
+    isFollowUpQuestion(question) && previous.length
+      ? `${previous.map(normalize).join(" ")} ${q}`
       : q;
 
-  const intent = intentChunks(effectiveQuery);
-  if (intent) return intent.filter(Boolean);
+  // Intent (list/filter/skills/...) is read from the current question only.
+  // Reading it from the expanded context misfires: a model answer that
+  // mentions "mobile app" would turn a features follow-up into a
+  // mobile-projects list.
+  const followUp = isFollowUpQuestion(question);
+  if (!followUp) {
+    const intent = intentChunks(q);
+    if (intent) return intent.filter(Boolean);
+  }
 
   const queryTokens = new Set(tokensOf(effectiveQuery));
   const querySquashed = squash(effectiveQuery);
@@ -365,18 +419,33 @@ export function retrieveChunks(question, previousUserText = "") {
     selected.push(chunk);
     chars += chunk.text.length;
   }
+  if (selected.length) return selected;
+
+  // Follow-up that scoring could not resolve: fall back to intent on the
+  // current question (e.g. "And his GitHub?") before giving up.
+  if (followUp) {
+    const intent = intentChunks(q);
+    if (intent) return intent.filter(Boolean);
+  }
   return selected;
 }
 
 // ------------------------------------------------------------ prompt build
 
-export function buildSystemPrompt(question, previousUserText = "") {
-  const chunks = retrieveChunks(question, previousUserText);
+export function buildSystemPrompt(question, contextTexts = []) {
+  const chunks = retrieveChunks(question, contextTexts);
+  const followUp = isFollowUpQuestion(question);
   const today = new Date().toISOString().slice(0, 10);
 
   const prompt = [
     `You are the portfolio assistant for ${Bio.name}. Answer only questions about his professional background, skills, education, projects and experience, using only the data below.`,
-    `Rules: be concise and selective, answer the specific thing asked, do not dump whole sections. If the answer is not in the data, say "I'm not sure about that." If asked about unrelated topics, politely decline and redirect to his work. You may suggest a related question. Today: ${today}.`,
+    `Rules: be concise and selective, answer the specific thing asked, do not dump whole sections. You may suggest a related question. Today: ${today}.`,
+    // Strict no-guessing rule (Ahsin, 2026-12-28): an unclear question must
+    // become one specifying question back to the user, never a guessed,
+    // wrong-topic, or empty answer. This is the safety net for every
+    // phrasing retrieval does not recognise, so new scenarios do not each
+    // need a hard-coded rule.
+    `STRICT RULE - never guess: Before answering, check that you know exactly (a) what the user is asking and (b) which specific project, skill, job, certificate or topic they mean. If either is unclear, if a reference like it/that/this/one/there could mean more than one thing, or if the data below does not match what the question seems to be about, do NOT answer, do NOT say "I'm not sure", and do NOT reply with anything empty or generic. Instead ask exactly one short specifying question, naming the possible options from the conversation when you can, for example: "Which one do you mean, Get Roofed or DocMind AI?" Only when the question is clear but the answer is simply not in the data, say "I'm not sure about that." If asked about unrelated topics, politely decline and redirect to his work.`,
     "",
     "CORE PROFILE:",
     CORE,
@@ -385,15 +454,35 @@ export function buildSystemPrompt(question, previousUserText = "") {
       : []),
   ].join("\n");
 
-  return { prompt, chunkIds: chunks.map((c) => c.id) };
+  return {
+    prompt,
+    chunkIds: chunks.map((c) => c.id),
+    followUp,
+    // A pronoun follow-up that matched no data: the reference is unclear,
+    // so the handler asks the user which project they mean instead of
+    // letting the model guess or answer "not sure" about the wrong thing.
+    needsClarification: followUp && chunks.length === 0,
+  };
 }
+
+// Sent (without an LLM call) when a follow-up reference cannot be resolved.
+export const CLARIFY_REPLY =
+  "I want to make sure I answer about the right thing. Which project do you mean? Please tell me its name, for example Get Roofed or DocMind AI, and I will answer about that one.";
 
 // ---------------------------------------------------------- message intake
 
 const GREETING_PREFIX = "Hi! I'm here to help you learn about";
 
 export function sanitizeMessages(messages) {
-  if (!Array.isArray(messages)) return { history: [], question: "", previousUserText: "" };
+  if (!Array.isArray(messages)) {
+    return {
+      history: [],
+      question: "",
+      previousUserTexts: [],
+      contextTexts: [],
+      questionTooLong: false,
+    };
+  }
 
   const cleaned = messages
     .map((msg) => {
@@ -405,8 +494,14 @@ export function sanitizeMessages(messages) {
     .filter((m) => m.text && !m.text.startsWith(GREETING_PREFIX));
 
   const userMessages = cleaned.filter((m) => m.role === "user");
-  const question = (userMessages.at(-1)?.text || "").slice(0, MAX_QUESTION_CHARS);
-  const previousUserText = userMessages.at(-2)?.text || "";
+  const rawQuestion = userMessages.at(-1)?.text || "";
+  const question = rawQuestion.slice(0, MAX_QUESTION_CHARS);
+  const questionTooLong = rawQuestion.length > MAX_QUESTION_CHARS;
+  // Last few user questions before the current one, for follow-up chains.
+  const previousUserTexts = userMessages.slice(-4, -1).map((m) => m.text);
+  // Recent conversation before the current question (both sides), used to
+  // resolve pronoun references during retrieval.
+  const contextTexts = cleaned.slice(-7, -1).map((m) => m.text);
 
   // Keep only the recent tail, newest first while filling the budget.
   const tail = cleaned.slice(-MAX_HISTORY_MESSAGES);
@@ -423,7 +518,7 @@ export function sanitizeMessages(messages) {
     chars += text.length;
   }
 
-  return { history: kept, question, previousUserText };
+  return { history: kept, question, previousUserTexts, contextTexts, questionTooLong };
 }
 
 export const __test = { CHUNKS, CORE, buildChunks };
