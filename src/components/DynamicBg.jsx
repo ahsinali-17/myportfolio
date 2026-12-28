@@ -1,14 +1,18 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { useGSAP } from "@gsap/react";
-import gsap from "gsap";
-import { ScrollTrigger } from "gsap/ScrollTrigger";
 // Lazy: three.js loads after first paint, not in the initial bundle.
 const InteractiveCanvas = lazy(() => import("./InteractiveCanvas"));
 
-gsap.registerPlugin(ScrollTrigger);
+// Blob movement uses plain IntersectionObserver + CSS transitions.
+// The GSAP version only started reacting after navigating to /chat and
+// back (a remount); on first load, with lazy sections and the loader,
+// its setup never took effect. No animation library in between now:
+// section crosses viewport middle -> style change -> CSS transitions it.
+const BLOB_TRANSITION =
+  "left 2.2s cubic-bezier(0.22, 1, 0.36, 1), top 2.2s cubic-bezier(0.22, 1, 0.36, 1), background-color 2.2s ease, transform 2.2s cubic-bezier(0.22, 1, 0.36, 1)";
 
 const DynamicBg = () => {
-  const containerRef = useRef(null);
+  const blob1Ref = useRef(null);
+  const blob2Ref = useRef(null);
   // Mount the 3D canvas only after the page has loaded and the browser
   // is idle, so the three.js chunk never competes with the hero image,
   // fonts or first paint on slow connections. Blobs show immediately.
@@ -34,162 +38,135 @@ const DynamicBg = () => {
     };
   }, []);
 
-  useGSAP(
-    () => {
-      const reduceMotion = window.matchMedia(
-        "(prefers-reduced-motion: reduce)",
-      ).matches;
-      if (reduceMotion) {
-        gsap.set(".dyn-blob-1", {
-          left: "10vw",
-          top: "10vh",
-          scale: 1,
-          backgroundColor: "var(--color-primary)",
-        });
-        gsap.set(".dyn-blob-2", {
-          left: "60vw",
-          top: "60vh",
-          scale: 1,
-          backgroundColor: "var(--color-secondary)",
-        });
-        return;
-      }
+  useEffect(() => {
+    const blob1 = blob1Ref.current;
+    const blob2 = blob2Ref.current;
+    if (!blob1 || !blob2) return;
 
-      // Positions and colors for each section - alternating viewport coordinates for full screen crossover sweep
-      const sectionStates = [
-        {
-          id: "#home",
-          blob1: { left: 80, top: 15, scale: 1.0, color: "#5eead4" }, // Right
-          blob2: { left: 70, top: 20, scale: 0.9, color: "#f6a66d" }, // Left
-        },
-        {
-          id: "#about",
-          blob1: { left: 10, top: 60, scale: 1.2, color: "#945dd6" }, // Left
-          blob2: { left: 15, top: 65, scale: 1.1, color: "#5eead4" }, // Right
-        },
-        {
-          id: "#skills",
-          blob1: { left: 80, top: 25, scale: 1.1, color: "#ec4899" }, // Right
-          blob2: { left: 75, top: 20, scale: 1.2, color: "#f6a66d" }, // Left
-        },
-        {
-          id: "#projects",
-          blob1: { left: 10, top: 65, scale: 1.3, color: "#3b82f6" }, // Left
-          blob2: { left: 15, top: 60, scale: 1.0, color: "#86efac" }, // Mint Green
-        },
-        {
-          id: "#certificates",
-          blob1: { left: 75, top: 20, scale: 1.2, color: "#f59e0b" }, // Right
-          blob2: { left: 70, top: 22, scale: 1.1, color: "#ec4899" }, // Magenta
-        },
-        {
-          id: "#experience",
-          blob1: { left: 10, top: 65, scale: 1.2, color: "#8b5cf6" }, // Left
-          blob2: { left: 15, top: 60, scale: 1.3, color: "#3b82f6" }, // Vibrant Blue
-        },
-        {
-          id: "#contact",
-          blob1: { left: 80, top: 25, scale: 1.4, color: "#f6a66d" }, // Right
-          blob2: { left: 85, top: 20, scale: 0.9, color: "#fca5a5" }, // Rose Red
-        },
-      ];
+    const applyBlob = (el, { left, top, scale, color }) => {
+      el.style.left = `${left}vw`;
+      el.style.top = `${top}vh`;
+      el.style.transform = `scale(${scale})`;
+      el.style.backgroundColor = color;
+    };
+    const applyState = (state) => {
+      applyBlob(blob1, state.blob1);
+      applyBlob(blob2, state.blob2);
+    };
 
-      const isMainPage = !!document.querySelector("#home");
-
-      function transitionToState(state) {
-        gsap.to(".dyn-blob-1", {
-          left: `${state.blob1.left}vw`,
-          top: `${state.blob1.top}vh`,
-          scale: state.blob1.scale,
-          backgroundColor: state.blob1.color,
-          duration: 2.2,
-          ease: "power2.out",
-          overwrite: "auto",
-        });
-
-        gsap.to(".dyn-blob-2", {
-          left: `${state.blob2.left}vw`,
-          top: `${state.blob2.top}vh`,
-          scale: state.blob2.scale,
-          backgroundColor: state.blob2.color,
-          duration: 2.2,
-          ease: "power2.out",
-          overwrite: "auto",
-        });
-      }
-
-      // Idle Mode animation. Each blob reschedules only itself; the
-      // old version scheduled both from both onComplete handlers and
-      // doubled the tween count forever on /chat.
-      const idleColors = ["#5eead4", "#f6a66d", "#fca5a5", "#86efac"];
-      const animateIdleBlob = (selector, minDur, maxDur) => {
-        gsap.to(selector, {
-          left: `${gsap.utils.random(10, 85)}vw`,
-          top: `${gsap.utils.random(10, 85)}vh`,
-          scale: gsap.utils.random(0.8, 1.4),
-          backgroundColor: gsap.utils.random(idleColors),
-          duration: gsap.utils.random(minDur, maxDur),
-          ease: "sine.inOut",
-          onComplete: () => animateIdleBlob(selector, minDur, maxDur),
-        });
-      };
-      const animateIdle = () => {
-        animateIdleBlob(".dyn-blob-1", 3, 8);
-        animateIdleBlob(".dyn-blob-2", 8, 12);
-      };
-
-      let observer;
-      if (!isMainPage) {
-        animateIdle();
-      } else {
-        // Watch each section crossing the middle band of the viewport.
-        // IntersectionObserver stays correct when lazy sections change
-        // height after load; ScrollTrigger positions measured early
-        // went stale and the blobs stopped reacting.
-        const stateById = new Map(sectionStates.map((st) => [st.id, st]));
-        observer = new IntersectionObserver(
-          (entries) => {
-            for (const entry of entries) {
-              if (entry.isIntersecting) {
-                const state = stateById.get(`#${entry.target.id}`);
-                if (state) transitionToState(state);
-              }
-            }
-          },
-          { rootMargin: "-45% 0px -45% 0px", threshold: 0 },
-        );
-        sectionStates.forEach((state) => {
-          const element = document.querySelector(state.id);
-          if (element) observer.observe(element);
-        });
-
-        // Set initial position
-        transitionToState(sectionStates[0]);
-      }
-
-      // Force recalculation of ScrollTrigger coordinates to account for lazy-loaded pages loading in
-      const refreshTimer1 = setTimeout(() => ScrollTrigger.refresh(), 800);
-      const refreshTimer2 = setTimeout(() => ScrollTrigger.refresh(), 2500);
-
-      return () => {
-        clearTimeout(refreshTimer1);
-        clearTimeout(refreshTimer2);
-        observer?.disconnect();
-      };
+  // Positions and colors for each section - alternating viewport coordinates for full screen crossover sweep
+  const sectionStates = [
+    {
+      id: "#home",
+      blob1: { left: 80, top: 15, scale: 1.0, color: "#5eead4" }, // Right
+      blob2: { left: 70, top: 20, scale: 0.9, color: "#f6a66d" }, // Left
     },
-    { scope: containerRef },
-  );
+    {
+      id: "#about",
+      blob1: { left: 10, top: 60, scale: 1.2, color: "#945dd6" }, // Left
+      blob2: { left: 15, top: 65, scale: 1.1, color: "#5eead4" }, // Right
+    },
+    {
+      id: "#skills",
+      blob1: { left: 80, top: 25, scale: 1.1, color: "#ec4899" }, // Right
+      blob2: { left: 75, top: 20, scale: 1.2, color: "#f6a66d" }, // Left
+    },
+    {
+      id: "#projects",
+      blob1: { left: 10, top: 65, scale: 1.3, color: "#3b82f6" }, // Left
+      blob2: { left: 15, top: 60, scale: 1.0, color: "#86efac" }, // Mint Green
+    },
+    {
+      id: "#certificates",
+      blob1: { left: 75, top: 20, scale: 1.2, color: "#f59e0b" }, // Right
+      blob2: { left: 70, top: 22, scale: 1.1, color: "#ec4899" }, // Magenta
+    },
+    {
+      id: "#experience",
+      blob1: { left: 10, top: 65, scale: 1.2, color: "#8b5cf6" }, // Left
+      blob2: { left: 15, top: 60, scale: 1.3, color: "#3b82f6" }, // Vibrant Blue
+    },
+    {
+      id: "#contact",
+      blob1: { left: 80, top: 25, scale: 1.4, color: "#f6a66d" }, // Right
+      blob2: { left: 85, top: 20, scale: 0.9, color: "#fca5a5" }, // Rose Red
+    },
+  ];
+
+
+    const reduceMotion = window.matchMedia(
+      "(prefers-reduced-motion: reduce)",
+    ).matches;
+    if (reduceMotion) {
+      blob1.style.transition = "none";
+      blob2.style.transition = "none";
+      applyState(sectionStates[0]);
+      return;
+    }
+
+    const isMainPage = !!document.querySelector("#home");
+    const timers = [];
+    let observer;
+
+    if (!isMainPage) {
+      // Idle drift on pages without sections (e.g. /chat). Each blob
+      // reschedules only itself.
+      const idleColors = ["#5eead4", "#f6a66d", "#fca5a5", "#86efac"];
+      const random = (min, max) => min + Math.random() * (max - min);
+      const drift = (el, minDur, maxDur) => {
+        const duration = random(minDur, maxDur);
+        el.style.transitionDuration = `${duration}s`;
+        applyBlob(el, {
+          left: random(10, 85),
+          top: random(10, 85),
+          scale: random(0.8, 1.4),
+          color: idleColors[Math.floor(Math.random() * idleColors.length)],
+        });
+        timers.push(setTimeout(() => drift(el, minDur, maxDur), duration * 1000));
+      };
+      drift(blob1, 3, 8);
+      drift(blob2, 8, 12);
+    } else {
+      applyState(sectionStates[0]);
+      const stateById = new Map(sectionStates.map((st) => [st.id, st]));
+      observer = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            if (entry.isIntersecting) {
+              const state = stateById.get(`#${entry.target.id}`);
+              if (state) applyState(state);
+            }
+          }
+        },
+        { rootMargin: "-45% 0px -45% 0px", threshold: 0 },
+      );
+      sectionStates.forEach((state) => {
+        const element = document.querySelector(state.id);
+        if (element) observer.observe(element);
+      });
+    }
+
+    return () => {
+      observer?.disconnect();
+      timers.forEach(clearTimeout);
+    };
+  }, []);
 
   return (
-    <div
-      ref={containerRef}
-      className="fixed inset-0 z-[-20] overflow-hidden pointer-events-none select-none w-screen h-screen"
-    >
+    <div className="fixed inset-0 z-[-20] overflow-hidden pointer-events-none select-none w-screen h-screen">
       {/* Dynamic Blobs */}
-      <div className="dyn-blob-1 absolute w-[350px] h-[350px] rounded-full bg-[var(--color-primary)] opacity-20 blur-[130px] will-change-transform left-0 top-0"></div>
-      <div className="dyn-blob-2 absolute w-[400px] h-[400px] rounded-full bg-[var(--color-secondary)] opacity-15 blur-[150px] will-change-transform left-0 top-0"></div>
+      <div
+        ref={blob1Ref}
+        className="absolute w-[350px] h-[350px] rounded-full bg-[var(--color-primary)] opacity-20 blur-[130px] will-change-transform left-0 top-0"
+        style={{ transition: BLOB_TRANSITION }}
+      ></div>
+      <div
+        ref={blob2Ref}
+        className="absolute w-[400px] h-[400px] rounded-full bg-[var(--color-secondary)] opacity-15 blur-[150px] will-change-transform left-0 top-0"
+        style={{ transition: BLOB_TRANSITION }}
+      ></div>
 
-      {/* Interactive 3D Particles (lazy-loaded) */}
+      {/* Interactive 3D Particles (lazy, delayed mount) */}
       {show3D && (
         <Suspense fallback={null}>
           <InteractiveCanvas />
