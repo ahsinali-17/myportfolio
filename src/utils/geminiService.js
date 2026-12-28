@@ -3,7 +3,9 @@ export const askAboutMe = async (messages) => {
   const res = await fetch("/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ messages }),
+    // Only the recent tail is needed for context. The server caps this too,
+    // but trimming here saves bandwidth on slow connections.
+    body: JSON.stringify({ messages: messages.slice(-6) }),
   });
 
   if (!res.ok) {
