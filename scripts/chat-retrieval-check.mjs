@@ -16,6 +16,9 @@ const cases = [
   ["What is ScreenSenseAI?", "", "project-screensenseai-fyp"],
   ["What tech did it use?", "Tell me about Get Roofed", "project-get-roofed"],
   ["Tell me more about its features", "What is DocMind AI?", "project-docmind-ai"],
+  // 3-question chain: the project name is two questions back.
+  ["Common features of that?", ["Tell me about GetRoofed", "What tech is used in that?"], "project-get-roofed"],
+  ["And its challenges?", ["Tell me about DocMind AI", "What tech in that?", "Common features of that?"], "project-docmind-ai"],
   ["Compare WealthBrain AI and Get Roofed", "", "project-wealthbrain-ai"],
   ["List all his projects", "", "projects-index"],
   ["Which AI projects has he built?", "", "projects-index-ai"],

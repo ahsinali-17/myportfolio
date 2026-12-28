@@ -46,14 +46,14 @@ export default async function handler(req, res) {
     return res.status(500).json({ error: "Chat failed" });
   }
 
-  const { history, question, previousUserText } = sanitizeMessages(
+  const { history, question, previousUserTexts } = sanitizeMessages(
     req.body?.messages,
   );
   if (!question) {
     return res.status(400).json({ error: "No question provided" });
   }
 
-  const { prompt, chunkIds } = buildSystemPrompt(question, previousUserText);
+  const { prompt, chunkIds } = buildSystemPrompt(question, previousUserTexts);
   const langchainMessages = [
     new SystemMessage(prompt),
     ...history.map((msg) =>

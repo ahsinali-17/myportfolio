@@ -329,17 +329,23 @@ function intentChunks(query) {
   return null;
 }
 
-export function retrieveChunks(question, previousUserText = "") {
+export function retrieveChunks(question, previousUserTexts = []) {
   const q = normalize(question);
+  const previous = Array.isArray(previousUserTexts)
+    ? previousUserTexts
+    : [previousUserTexts];
 
-  // Follow-ups like "what tech did it use?" need the previous question
-  // to know which project "it" is.
+  // Follow-ups like "what tech did it use?" need earlier questions to know
+  // which project "it" is. Use the last few user questions, not just the
+  // immediate one: in a chain ("Tell me about GetRoofed" -> "What tech in
+  // that?" -> "Common features of that?") the project name is two
+  // questions back, and the immediate previous question has no name in it.
   const isFollowUp =
     q.split(" ").length <= 8 &&
     /\b(it|that|this|more|features|tech|challenges|duration|link|details)\b/.test(q);
   const effectiveQuery =
-    isFollowUp && previousUserText
-      ? `${normalize(previousUserText)} ${q}`
+    isFollowUp && previous.length
+      ? `${previous.map(normalize).join(" ")} ${q}`
       : q;
 
   const intent = intentChunks(effectiveQuery);
@@ -370,8 +376,8 @@ export function retrieveChunks(question, previousUserText = "") {
 
 // ------------------------------------------------------------ prompt build
 
-export function buildSystemPrompt(question, previousUserText = "") {
-  const chunks = retrieveChunks(question, previousUserText);
+export function buildSystemPrompt(question, previousUserTexts = []) {
+  const chunks = retrieveChunks(question, previousUserTexts);
   const today = new Date().toISOString().slice(0, 10);
 
   const prompt = [
@@ -393,7 +399,9 @@ export function buildSystemPrompt(question, previousUserText = "") {
 const GREETING_PREFIX = "Hi! I'm here to help you learn about";
 
 export function sanitizeMessages(messages) {
-  if (!Array.isArray(messages)) return { history: [], question: "", previousUserText: "" };
+  if (!Array.isArray(messages)) {
+    return { history: [], question: "", previousUserTexts: [] };
+  }
 
   const cleaned = messages
     .map((msg) => {
@@ -406,7 +414,8 @@ export function sanitizeMessages(messages) {
 
   const userMessages = cleaned.filter((m) => m.role === "user");
   const question = (userMessages.at(-1)?.text || "").slice(0, MAX_QUESTION_CHARS);
-  const previousUserText = userMessages.at(-2)?.text || "";
+  // Last few user questions before the current one, for follow-up chains.
+  const previousUserTexts = userMessages.slice(-4, -1).map((m) => m.text);
 
   // Keep only the recent tail, newest first while filling the budget.
   const tail = cleaned.slice(-MAX_HISTORY_MESSAGES);
@@ -423,7 +432,7 @@ export function sanitizeMessages(messages) {
     chars += text.length;
   }
 
-  return { history: kept, question, previousUserText };
+  return { history: kept, question, previousUserTexts };
 }
 
 export const __test = { CHUNKS, CORE, buildChunks };
