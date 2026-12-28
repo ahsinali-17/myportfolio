@@ -30,7 +30,7 @@ const STOPWORDS = new Set([
   "how", "does", "did", "do", "he", "his", "him", "about", "tell", "me",
   "please", "can", "you", "i", "want", "know", "give", "show", "list",
   "any", "some", "more", "it", "its", "that", "this", "there", "have",
-  "has", "had", "use", "used", "using", "make", "made", "build", "built",
+  "has", "had", "use", "used", "using", "make", "made", "build", "built", "get",
 ]);
 
 const normalize = (text) =>
@@ -93,9 +93,9 @@ function buildChunks() {
       { text: "about", weight: 6 },
       { text: "contact", weight: 10 },
       { text: "email", weight: 10 },
-      { text: "resume cv", weight: 10 },
+      { text: "resume cv", weight: 10, list: true },
       { text: "hire", weight: 8 },
-      { text: "location live based from", weight: 8 },
+      { text: "location live based from", weight: 8, list: true },
       { text: Bio.location.city, weight: 10 },
       ...Bio.roles.map((r) => ({ text: r, weight: 6 })),
     ],
@@ -123,7 +123,7 @@ function buildChunks() {
       skills
         .map((cat) => `${cat.title}: ${cat.skills.map((s) => s.name).join(", ")}`)
         .join("\n"),
-    keywords: [{ text: "skills tech stack technologies expertise", weight: 10 }],
+    keywords: [{ text: "skills tech stack technologies expertise", weight: 10, list: true }],
   });
 
   for (const job of experience) {
@@ -137,7 +137,7 @@ function buildChunks() {
       keywords: [
         { text: job.company, weight: 16 },
         { text: job.role, weight: 8 },
-        { text: "experience job work internship career", weight: 8 },
+        { text: "experience job work internship career worked", weight: 8, list: true },
         ...job.skills.map((s) => ({ text: s, weight: 5 })),
       ],
     });
@@ -153,8 +153,8 @@ function buildChunks() {
       keywords: [
         { text: edu.school, weight: 14 },
         { text: edu.degree, weight: 10 },
-        { text: "education degree university study cgpa graduated college", weight: 10 },
-        { text: "uet taxila", weight: 12 },
+        { text: "education degree university study cgpa graduated graduate graduation college subjects coursework", weight: 10, list: true },
+        { text: "uet taxila", weight: 12, list: true },
       ],
     });
   }
@@ -167,7 +167,7 @@ function buildChunks() {
         .map((c) => `- ${c.title}, ${c.school} (${c.date}): ${c.desc}`)
         .join("\n"),
     keywords: [
-      { text: "certification certificate course certified", weight: 12 },
+      { text: "certification certificate course certified certifications certificates", weight: 12, list: true },
       ...certifications.map((c) => ({ text: c.title, weight: 12 })),
       ...certifications.map((c) => ({ text: c.school, weight: 8 })),
     ],
@@ -207,7 +207,7 @@ function buildChunks() {
       projects
         .map((p) => `- ${p.title} | ${p.category} | ${(p.tags || []).join(", ")}`)
         .join("\n"),
-    keywords: [{ text: "projects portfolio work built apps", weight: 8 }],
+    keywords: [{ text: "projects portfolio work built apps", weight: 8, list: true }],
   });
 
   return chunks;
@@ -219,19 +219,42 @@ const byId = (id) => CHUNKS.find((c) => c.id === id);
 
 // -------------------------------------------------------------- retrieval
 
+const GENERIC_WORDS = new Set([
+  "project", "skills", "developer", "application", "certificate",
+  "certification", "experience", "education", "university", "stack",
+  "frontend", "backend", "mobile", "website", "system", "platform",
+]);
+
 function scoreChunk(chunk, query, queryTokens, querySquashed) {
   let score = 0;
-  for (const { text, weight } of chunk.keywords) {
+  for (const { text, weight, list } of chunk.keywords) {
     const phrase = normalize(text);
     if (!phrase) continue;
+    if (list) {
+      // Word-list keyword: any one word matching counts in full.
+      if (phrase.split(" ").some((w) => queryTokens.has(w))) score += weight;
+      continue;
+    }
     if (phrase.includes(" ")) {
-      // Multi-word keyword: count it when most of its words appear, or
-      // when the squashed form matches (e.g. "getroofed" -> "Get Roofed").
-      const words = phrase.split(" ").filter((w) => w.length > 2);
-      const hits = words.filter((w) => queryTokens.has(w)).length;
-      if (words.length && hits >= Math.ceil(words.length / 2)) {
-        score += weight * (hits / words.length);
-      } else if (squash(phrase).length > 4 && querySquashed.includes(squash(phrase))) {
+      const words = phrase
+        .split(" ")
+        .filter((w) => w.length > 2 && !STOPWORDS.has(w));
+      const hits = words.filter((w) => queryTokens.has(w));
+      if (words.length && hits.length === words.length) {
+        score += weight;
+      } else if (
+        hits.some((w) => w.length >= 6 && !GENERIC_WORDS.has(w))
+      ) {
+        // One distinctive word of a title is enough ("LangGraph" alone
+        // means the LangGraph certificate), but a generic word is not
+        // ("get" alone must not match "Get Roofed").
+        score += weight * 0.75;
+      } else if (words.length >= 4 && hits.length >= Math.ceil(words.length / 2)) {
+        score += weight * (hits.length / words.length);
+      } else if (
+        squash(phrase).length > 4 &&
+        querySquashed.includes(squash(phrase))
+      ) {
         score += weight;
       }
     } else if (queryTokens.has(phrase) || query.includes(phrase)) {
@@ -295,10 +318,21 @@ function intentChunks(query) {
     }
   }
 
+  // "Experience with React" is a skills question, not a jobs question.
+  const namedSkillEarly = skills
+    .flatMap((cat) => cat.skills.map((s) => ({ cat, name: s.name })))
+    .find(({ name }) => query.includes(normalize(name)));
+  if (
+    namedSkillEarly &&
+    has("experience", "years", "level", "good", "proficient", "expert", "know")
+  ) {
+    return [byId(`skills-${slug(namedSkillEarly.cat.title)}`)];
+  }
+
   if (has("certification", "certifications", "certificate", "certificates", "course", "courses")) {
     return [byId("certifications")];
   }
-  if (has("education", "degree", "university", "study", "studied", "cgpa", "graduated", "college", "uet")) {
+  if (has("education", "degree", "university", "study", "studied", "cgpa", "graduated", "graduate", "graduation", "college", "uet", "subjects", "coursework")) {
     return [byId("education")];
   }
   if (has("experience", "internship", "intern", "job", "career", "worked", "company")) {
@@ -333,7 +367,7 @@ export const isFollowUpQuestion = (question) => {
   const q = normalize(question);
   return (
     q.split(" ").length <= 8 &&
-    /\b(it|that|this|more|features|tech|challenges|duration|link|details)\b/.test(q)
+    /\b(it|that|this|more|features|tech|challenges|duration|link|details|one|ones|there|years|long|level|another|other|first|second|last|same|them|those)\b/.test(q)
   );
 };
 
@@ -359,8 +393,11 @@ export function retrieveChunks(question, contextTexts = []) {
   // Reading it from the expanded context misfires: a model answer that
   // mentions "mobile app" would turn a features follow-up into a
   // mobile-projects list.
-  const intent = intentChunks(q);
-  if (intent) return intent.filter(Boolean);
+  const followUp = isFollowUpQuestion(question);
+  if (!followUp) {
+    const intent = intentChunks(q);
+    if (intent) return intent.filter(Boolean);
+  }
 
   const queryTokens = new Set(tokensOf(effectiveQuery));
   const querySquashed = squash(effectiveQuery);
@@ -381,6 +418,14 @@ export function retrieveChunks(question, contextTexts = []) {
     if (selected.length && chars + chunk.text.length > MAX_CHUNK_CHARS) continue;
     selected.push(chunk);
     chars += chunk.text.length;
+  }
+  if (selected.length) return selected;
+
+  // Follow-up that scoring could not resolve: fall back to intent on the
+  // current question (e.g. "And his GitHub?") before giving up.
+  if (followUp) {
+    const intent = intentChunks(q);
+    if (intent) return intent.filter(Boolean);
   }
   return selected;
 }

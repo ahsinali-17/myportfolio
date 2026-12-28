@@ -119,6 +119,66 @@ if (!tooLong.questionTooLong) {
   console.log("PASS  over-long question flagged");
 }
 
+// Full conversation chains across every topic, not just projects.
+// Each turn must retrieve the right chunk; model answers are realistic
+// (they name the topic, as real answers do).
+const chains = {
+  skills: [
+    ["What are Ahsin's skills?", "skills-index"],
+    ["How good is he at React Js?", "skills-frontend"],
+    ["And backend?", "skills-backend"],
+    ["Does he know TypeScript?", "skills-languages"],
+    ["How many years?", "skills-languages"],
+    ["How much experience does he have with React Js?", "skills-frontend"],
+  ],
+  education: [
+    ["Where did he study?", "education"],
+    ["What was his CGPA?", "education"],
+    ["Which subjects did he take in that?", "education"],
+    ["When did he graduate?", "education"],
+  ],
+  certificates: [
+    ["Does he have any certifications?", "certifications"],
+    ["Which one is about AI?", "certifications"],
+    ["Tell me about the LangGraph one", "certifications"],
+    ["When did he get that?", "certifications"],
+  ],
+  experience: [
+    ["Where has he worked?", "experience-"],
+    ["What did he do there?", "experience-"],
+    ["Tell me about Blink Consolidate", "experience-blink-consolidate"],
+    ["How long was that?", "experience-blink-consolidate"],
+    ["What skills did he use there?", "experience-blink-consolidate"],
+  ],
+  contact: [
+    ["How can I contact him?", "bio"],
+    ["What is his LinkedIn?", "bio"],
+    ["And his GitHub?", "bio"],
+    ["Where does he live?", "bio"],
+  ],
+  projectsTopicSwitch: [
+    ["Tell me about DocMind AI", "project-docmind-ai"],
+    ["What tech in that?", "project-docmind-ai"],
+    ["Common features of that?", "project-docmind-ai"],
+    ["What are his skills?", "skills-index"],
+  ],
+};
+
+for (const [name, turns] of Object.entries(chains)) {
+  const msgs = [];
+  for (const [question, expected] of turns) {
+    msgs.push({ sender: "user", text: question });
+    const { contextTexts } = sanitizeMessages(msgs);
+    const { chunkIds } = buildSystemPrompt(question, contextTexts);
+    const ok = chunkIds.some((id) => id.includes(expected));
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"}  [${name}] ${question} -> [${chunkIds.join(", ")}]`,
+    );
+    msgs.push({ sender: "model", text: `(answer about ${expected})` });
+  }
+}
+
 console.log(
   `\nAverage prompt: ${Math.round(totalChars / cases.length)} chars ` +
     `(~${Math.round(totalChars / cases.length / 4)} tokens est.) vs old 25,572 chars (~6,400 tokens est.)`,
