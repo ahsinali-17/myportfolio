@@ -1,103 +1,145 @@
-import { useRef, useState, Suspense } from "react";
-import { Canvas, useFrame } from "@react-three/fiber";
-import { Points, PointMaterial } from "@react-three/drei";
+import { useEffect, useRef } from "react";
 
-// Pure mathematical sphere distribution helper to avoid external module ESM import quirks
-const generateInSphere = (count, radius) => {
-  const positions = new Float32Array(count * 3);
-  for (let i = 0; i < count; i++) {
-    const u = Math.random();
-    const v = Math.random();
-    const theta = u * 2.0 * Math.PI;
-    const phi = Math.acos(2.0 * v - 1.0);
-    const r = radius * Math.cbrt(Math.random());
-    positions[i * 3] = r * Math.sin(phi) * Math.cos(theta);
-    positions[i * 3 + 1] = r * Math.sin(phi) * Math.sin(theta);
-    positions[i * 3 + 2] = r * Math.cos(phi);
-  }
-  return positions;
-};
+// 2D canvas starfield replacing the React Three Fiber background
+// (Phase 2, 2026-12-28). Same look: two layers of teal/orange points
+// drifting slowly with pointer parallax. No three.js, so the initial
+// bundle drops by roughly 260 kB gzip and low-end GPUs do far less work.
+//
+// Performance rules kept from the 3D optimization discussion:
+// - DPR capped at 1.5 (retina phones would otherwise render 3x pixels)
+// - point count scales with screen area, capped, fewer on small screens
+// - animation pauses when the tab is hidden
+// - prefers-reduced-motion draws one static frame, no animation
 
-function ParticleStars({ color1 = "#5eead4", color2 = "#f6a66d" }) {
-  const ref1 = useRef();
-  const ref2 = useRef();
-
-  // Generate random particles in spheres of different radii
-  const [sphere1] = useState(() => generateInSphere(800, 1.3));
-  const [sphere2] = useState(() => generateInSphere(500, 1.8));
-
-  useFrame((state) => {
-    const time = state.clock.getElapsedTime();
-    const pointerX = state.pointer.x;
-    const pointerY = state.pointer.y;
-
-    // Slow automatic rotation combined with pointer reactive rotation (parallax effect)
-    if (ref1.current) {
-      ref1.current.rotation.y = time * 0.03 + pointerX * 0.15;
-      ref1.current.rotation.x = time * 0.02 - pointerY * 0.15;
-    }
-
-    if (ref2.current) {
-      ref2.current.rotation.y = -time * 0.05 + pointerX * 0.25;
-      ref2.current.rotation.x = -time * 0.03 - pointerY * 0.25;
-    }
-  });
-
-  return (
-    <group>
-      {/* Primary particles (Teal) */}
-      <Points ref={ref1} positions={sphere1} stride={3} frustumCulled={false}>
-        <PointMaterial
-          transparent
-          color={color1}
-          size={0.015}
-          sizeAttenuation={true}
-          depthWrite={false}
-          opacity={0.6}
-        />
-      </Points>
-      {/* Secondary particles (Orange) */}
-      <Points ref={ref2} positions={sphere2} stride={3} frustumCulled={false}>
-        <PointMaterial
-          transparent
-          color={color2}
-          size={0.02}
-          sizeAttenuation={true}
-          depthWrite={false}
-          opacity={0.4}
-        />
-      </Points>
-    </group>
-  );
-}
+const COLORS = [
+  { color: "#5eead4", alpha: 0.6, share: 0.62 }, // teal
+  { color: "#f6a66d", alpha: 0.4, share: 0.38 }, // orange
+];
 
 const InteractiveCanvas = () => {
-  const reduceMotion = window.matchMedia(
-    "(prefers-reduced-motion: reduce)",
-  ).matches;
+  const canvasRef = useRef(null);
 
-  if (reduceMotion) {
-    return null;
-  }
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    const reduceMotion = window.matchMedia(
+      "(prefers-reduced-motion: reduce)",
+    ).matches;
+
+    let width = 0;
+    let height = 0;
+    let stars = [];
+    let raf = 0;
+    let running = false;
+    const pointer = { x: 0, y: 0, tx: 0, ty: 0 };
+
+    const buildStars = () => {
+      const area = width * height;
+      const count = Math.max(120, Math.min(420, Math.round(area / 4500)));
+      stars = Array.from({ length: count }, () => {
+        const layer = Math.random() < COLORS[0].share ? 0 : 1;
+        return {
+          x: Math.random(),
+          y: Math.random(),
+          z: 0.3 + Math.random() * 0.7, // depth: size, speed, parallax
+          r: 0.6 + Math.random() * 1.4,
+          layer,
+          twinkle: Math.random() * Math.PI * 2,
+        };
+      });
+    };
+
+    const resize = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      width = window.innerWidth;
+      height = window.innerHeight;
+      canvas.width = Math.round(width * dpr);
+      canvas.height = Math.round(height * dpr);
+      canvas.style.width = `${width}px`;
+      canvas.style.height = `${height}px`;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      buildStars();
+      if (reduceMotion) draw(0);
+    };
+
+    const draw = (time) => {
+      ctx.clearRect(0, 0, width, height);
+      // Ease pointer toward target for smooth parallax.
+      pointer.x += (pointer.tx - pointer.x) * 0.04;
+      pointer.y += (pointer.ty - pointer.y) * 0.04;
+
+      for (const star of stars) {
+        const drift = reduceMotion ? 0 : time * 0.000008 * star.z;
+        const x =
+          (((star.x + drift) % 1) * width +
+            pointer.x * 24 * star.z +
+            width) %
+          width;
+        const y =
+          (((star.y + drift * 0.6) % 1) * height +
+            pointer.y * 24 * star.z +
+            height) %
+          height;
+        const tw = reduceMotion
+          ? 1
+          : 0.75 + 0.25 * Math.sin(time * 0.001 + star.twinkle);
+        const { color, alpha } = COLORS[star.layer];
+        ctx.globalAlpha = alpha * star.z * tw;
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.arc(x, y, star.r * star.z, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    };
+
+    const loop = (time) => {
+      draw(time);
+      if (running) raf = requestAnimationFrame(loop);
+    };
+
+    const start = () => {
+      if (running || reduceMotion) return;
+      running = true;
+      raf = requestAnimationFrame(loop);
+    };
+    const stop = () => {
+      running = false;
+      cancelAnimationFrame(raf);
+    };
+
+    const onPointerMove = (event) => {
+      pointer.tx = event.clientX / window.innerWidth - 0.5;
+      pointer.ty = event.clientY / window.innerHeight - 0.5;
+    };
+    const onVisibility = () => {
+      if (document.hidden) stop();
+      else start();
+    };
+
+    resize();
+    start();
+    window.addEventListener("resize", resize);
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
+    document.addEventListener("visibilitychange", onVisibility);
+
+    return () => {
+      stop();
+      window.removeEventListener("resize", resize);
+      window.removeEventListener("pointermove", onPointerMove);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
 
   return (
-    <div className="absolute inset-0 w-full h-full pointer-events-none z-0">
-      <Canvas
-        camera={{ position: [0, 0, 1] }}
-        gl={{ alpha: true, antialias: true }}
-        style={{
-          position: "absolute",
-          top: 0,
-          left: 0,
-          width: "100%",
-          height: "100%",
-        }}
-      >
-        <Suspense fallback={null}>
-          <ParticleStars />
-        </Suspense>
-      </Canvas>
-    </div>
+    <canvas
+      ref={canvasRef}
+      aria-hidden="true"
+      className="absolute inset-0 pointer-events-none z-0"
+    />
   );
 };
 
