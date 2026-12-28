@@ -1,4 +1,4 @@
-import { lazy, Suspense, useRef } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useGSAP } from "@gsap/react";
 import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
@@ -9,6 +9,30 @@ gsap.registerPlugin(ScrollTrigger);
 
 const DynamicBg = () => {
   const containerRef = useRef(null);
+  // Mount the 3D canvas only after the page has loaded and the browser
+  // is idle, so the three.js chunk never competes with the hero image,
+  // fonts or first paint on slow connections. Blobs show immediately.
+  const [show3D, setShow3D] = useState(false);
+  useEffect(() => {
+    let idleId;
+    let timer;
+    const schedule = () => {
+      if ("requestIdleCallback" in window) {
+        idleId = window.requestIdleCallback(() => setShow3D(true), {
+          timeout: 2500,
+        });
+      } else {
+        timer = setTimeout(() => setShow3D(true), 1200);
+      }
+    };
+    if (document.readyState === "complete") schedule();
+    else window.addEventListener("load", schedule, { once: true });
+    return () => {
+      window.removeEventListener("load", schedule);
+      if (idleId) window.cancelIdleCallback(idleId);
+      clearTimeout(timer);
+    };
+  }, []);
 
   useGSAP(
     () => {
@@ -160,9 +184,11 @@ const DynamicBg = () => {
       <div className="dyn-blob-2 absolute w-[400px] h-[400px] rounded-full bg-[var(--color-secondary)] opacity-15 blur-[150px] will-change-transform left-0 top-0"></div>
 
       {/* Interactive 3D Particles (lazy-loaded) */}
-      <Suspense fallback={null}>
-        <InteractiveCanvas />
-      </Suspense>
+      {show3D && (
+        <Suspense fallback={null}>
+          <InteractiveCanvas />
+        </Suspense>
+      )}
     </div>
   );
 };
