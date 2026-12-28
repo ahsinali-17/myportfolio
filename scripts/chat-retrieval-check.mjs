@@ -119,6 +119,16 @@ if (!tooLong.questionTooLong) {
   console.log("PASS  over-long question flagged");
 }
 
+// The strict no-guessing instruction must reach the model on every turn.
+{
+  const { prompt } = buildSystemPrompt("What tech in that?", []);
+  const ok =
+    prompt.includes("STRICT RULE - never guess") &&
+    prompt.includes("ask exactly one short specifying question");
+  if (!ok) failures++;
+  console.log(`${ok ? "PASS" : "FAIL"}  strict clarify instruction in prompt`);
+}
+
 // Full conversation chains across every topic, not just projects.
 // Each turn must retrieve the right chunk; model answers are realistic
 // (they name the topic, as real answers do).
