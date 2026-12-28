@@ -130,6 +130,29 @@ if (!tooLong.questionTooLong) {
   console.log(`${ok ? "PASS" : "FAIL"}  strict clarify instruction in prompt`);
 }
 
+// Regression (live, 2026-12-28): a suggested follow-up naming other
+// projects must not pull their chunks into the next answer.
+{
+  const msgs = [
+    { sender: "user", text: "Tell me about GetRoofed?" },
+    { sender: "model", text: "Get Roofed is a real estate app." },
+    { sender: "user", text: "What tech in that?" },
+    {
+      sender: "model",
+      text: "The tech stack used in Get Roofed includes React Native and Supabase. Would you like to know about another project like Employeed or WealthBrain AI?",
+    },
+    { sender: "user", text: "Common features of that?" },
+  ];
+  const { contextTexts } = sanitizeMessages(msgs);
+  const { chunkIds } = buildSystemPrompt("Common features of that?", contextTexts);
+  const ok =
+    chunkIds.includes("project-get-roofed") &&
+    !chunkIds.includes("project-employeed") &&
+    !chunkIds.includes("project-wealthbrain-ai");
+  if (!ok) failures++;
+  console.log(`${ok ? "PASS" : "FAIL"}  suggested names do not hijack follow-up -> [${chunkIds.join(", ")}]`);
+}
+
 // Full conversation chains across every topic, not just projects.
 // Each turn must retrieve the right chunk; model answers are realistic
 // (they name the topic, as real answers do).

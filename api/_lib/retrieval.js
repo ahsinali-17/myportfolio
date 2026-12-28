@@ -230,6 +230,15 @@ function scoreChunk(chunk, query, queryTokens, querySquashed) {
   for (const { text, weight, list } of chunk.keywords) {
     const phrase = normalize(text);
     if (!phrase) continue;
+    // Mention frequency: the main topic of a chain is named again and
+    // again, a name dropped in a suggested follow-up appears once.
+    const mentions = Math.max(
+      query.split(phrase).length - 1,
+      squash(phrase).length > 3
+        ? querySquashed.split(squash(phrase)).length - 1
+        : 0,
+    );
+    const freq = mentions > 1 ? 1 + 0.5 * Math.min(mentions - 1, 2) : 1;
     if (list) {
       // Word-list keyword: any one word matching counts in full.
       if (phrase.split(" ").some((w) => queryTokens.has(w))) score += weight;
@@ -241,24 +250,24 @@ function scoreChunk(chunk, query, queryTokens, querySquashed) {
         .filter((w) => w.length > 2 && !STOPWORDS.has(w));
       const hits = words.filter((w) => queryTokens.has(w));
       if (words.length && hits.length === words.length) {
-        score += weight;
+        score += weight * freq;
       } else if (
         hits.some((w) => w.length >= 6 && !GENERIC_WORDS.has(w))
       ) {
         // One distinctive word of a title is enough ("LangGraph" alone
         // means the LangGraph certificate), but a generic word is not
         // ("get" alone must not match "Get Roofed").
-        score += weight * 0.75;
+        score += weight * 0.75 * freq;
       } else if (words.length >= 4 && hits.length >= Math.ceil(words.length / 2)) {
-        score += weight * (hits.length / words.length);
+        score += weight * (hits.length / words.length) * freq;
       } else if (
         squash(phrase).length > 4 &&
         querySquashed.includes(squash(phrase))
       ) {
-        score += weight;
+        score += weight * freq;
       }
     } else if (queryTokens.has(phrase) || query.includes(phrase)) {
-      score += weight;
+      score += weight * freq;
     }
   }
   return score;
@@ -409,7 +418,11 @@ export function retrieveChunks(question, contextTexts = []) {
       score: scoreChunk(chunk, effectiveQuery, queryTokens, querySquashed),
     }))
     .filter(({ score }) => score >= 8)
-    .sort((a, b) => b.score - a.score);
+    .sort((a, b) => b.score - a.score)
+    .filter(
+      ({ score }, i, arr) =>
+        !followUp || i === 0 || score >= arr[0].score * 0.65,
+    );
 
   const selected = [];
   let chars = 0;
