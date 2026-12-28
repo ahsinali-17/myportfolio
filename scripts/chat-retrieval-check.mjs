@@ -8,6 +8,7 @@
 import {
   buildSystemPrompt,
   sanitizeMessages,
+  CLARIFY_REPLY,
 } from "../api/_lib/retrieval.js";
 
 const cases = [
@@ -82,6 +83,40 @@ if (history.length > 6 || historyChars > 3600 || question !== "What are his skil
   console.log(`FAIL  history caps: ${history.length} msgs, ${historyChars} chars`);
 } else {
   console.log(`PASS  history caps: ${history.length} msgs, ${historyChars} chars`);
+}
+
+// Unclear pronoun reference -> clarification, never a guess.
+const unclear = buildSystemPrompt("What tech did it use?", []);
+if (!unclear.needsClarification || !CLARIFY_REPLY.includes("Which project")) {
+  failures++;
+  console.log("FAIL  unclear follow-up should need clarification");
+} else {
+  console.log("PASS  unclear follow-up asks for clarification");
+}
+
+// Entity named only in the model's previous answer still resolves.
+const fromModelAnswer = buildSystemPrompt("Common features of that?", [
+  "Tell me about your best app",
+  "Get Roofed is a real estate mobile app.",
+  "What tech did it use?",
+  "The Get Roofed app used React Native and Supabase.",
+]);
+if (!fromModelAnswer.chunkIds.includes("project-get-roofed")) {
+  failures++;
+  console.log("FAIL  entity from model answer should resolve");
+} else {
+  console.log("PASS  entity from model answer resolves");
+}
+
+// Over-long question is flagged so the API can return 413.
+const tooLong = sanitizeMessages([
+  { sender: "user", text: "x".repeat(1500) },
+]);
+if (!tooLong.questionTooLong) {
+  failures++;
+  console.log("FAIL  over-long question not flagged");
+} else {
+  console.log("PASS  over-long question flagged");
 }
 
 console.log(

@@ -62,11 +62,26 @@ const Chat = () => {
       const response = await askAboutMe(updatedMessages);
       setMessages((prev) => [...prev, { sender: "model", text: response }]);
     } catch (error) {
+      // Tell the user what actually happened, not one generic message.
+      const errorMessages = {
+        quota_exceeded:
+          "The chat has reached its usage limit for now. Please try again later, or contact Ahsin by email or LinkedIn from the contact section.",
+        question_too_long:
+          "That question is too long for me. Please shorten it and ask again.",
+        timeout:
+          "That took too long to answer. Please check your connection and try again.",
+        network:
+          "I could not reach the server. Please check your connection and try again.",
+        empty_reply:
+          "Sorry, I could not generate an answer just now. Please ask again, and if it was a follow-up, please name the project so I answer about the right one.",
+      };
       setMessages((prev) => [
         ...prev,
         {
           sender: "model",
-          text: "Sorry, I'm having trouble connecting right now. Please try again later.",
+          text:
+            errorMessages[error?.code] ||
+            "Sorry, something went wrong on my side. Please try again in a moment.",
         },
       ]);
     } finally {
@@ -151,10 +166,12 @@ const Chat = () => {
           type="text"
           value={input}
           onChange={(e) => setInput(e.target.value)}
+          maxLength={1000}
           placeholder="Type your question..."
         />
         <button
           type="submit"
+          disabled={loading}
           aria-label="Send question"
           className="w-[30%] sm:w-auto bg-[var(--color-primary)] text-[var(--color-ink)] px-6 py-2 rounded-r-full font-semibold hover:bg-[var(--color-primary-strong)] transition-colors"
         >

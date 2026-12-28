@@ -329,26 +329,37 @@ function intentChunks(query) {
   return null;
 }
 
-export function retrieveChunks(question, previousUserTexts = []) {
+export const isFollowUpQuestion = (question) => {
   const q = normalize(question);
-  const previous = Array.isArray(previousUserTexts)
-    ? previousUserTexts
-    : [previousUserTexts];
-
-  // Follow-ups like "what tech did it use?" need earlier questions to know
-  // which project "it" is. Use the last few user questions, not just the
-  // immediate one: in a chain ("Tell me about GetRoofed" -> "What tech in
-  // that?" -> "Common features of that?") the project name is two
-  // questions back, and the immediate previous question has no name in it.
-  const isFollowUp =
+  return (
     q.split(" ").length <= 8 &&
-    /\b(it|that|this|more|features|tech|challenges|duration|link|details)\b/.test(q);
+    /\b(it|that|this|more|features|tech|challenges|duration|link|details)\b/.test(q)
+  );
+};
+
+export function retrieveChunks(question, contextTexts = []) {
+  const q = normalize(question);
+  const previous = Array.isArray(contextTexts)
+    ? contextTexts
+    : [contextTexts];
+
+  // Follow-ups like "what tech did it use?" need earlier messages to know
+  // which project "it" is. Use the recent conversation (user questions and
+  // model answers), not just the immediate previous question: in a chain
+  // ("Tell me about GetRoofed" -> "What tech in that?" -> "Common features
+  // of that?") the project name is two questions back, and the immediate
+  // previous question has no name in it. Model answers count too, because
+  // they usually name the project even when the user never did.
   const effectiveQuery =
-    isFollowUp && previous.length
+    isFollowUpQuestion(question) && previous.length
       ? `${previous.map(normalize).join(" ")} ${q}`
       : q;
 
-  const intent = intentChunks(effectiveQuery);
+  // Intent (list/filter/skills/...) is read from the current question only.
+  // Reading it from the expanded context misfires: a model answer that
+  // mentions "mobile app" would turn a features follow-up into a
+  // mobile-projects list.
+  const intent = intentChunks(q);
   if (intent) return intent.filter(Boolean);
 
   const queryTokens = new Set(tokensOf(effectiveQuery));
@@ -376,13 +387,14 @@ export function retrieveChunks(question, previousUserTexts = []) {
 
 // ------------------------------------------------------------ prompt build
 
-export function buildSystemPrompt(question, previousUserTexts = []) {
-  const chunks = retrieveChunks(question, previousUserTexts);
+export function buildSystemPrompt(question, contextTexts = []) {
+  const chunks = retrieveChunks(question, contextTexts);
+  const followUp = isFollowUpQuestion(question);
   const today = new Date().toISOString().slice(0, 10);
 
   const prompt = [
     `You are the portfolio assistant for ${Bio.name}. Answer only questions about his professional background, skills, education, projects and experience, using only the data below.`,
-    `Rules: be concise and selective, answer the specific thing asked, do not dump whole sections. If the answer is not in the data, say "I'm not sure about that." If asked about unrelated topics, politely decline and redirect to his work. You may suggest a related question. Today: ${today}.`,
+    `Rules: be concise and selective, answer the specific thing asked, do not dump whole sections. If the answer is not in the data, say "I'm not sure about that." If a follow-up reference (it/that/this) could mean more than one thing in the conversation, ask one short clarifying question instead of guessing. If asked about unrelated topics, politely decline and redirect to his work. You may suggest a related question. Today: ${today}.`,
     "",
     "CORE PROFILE:",
     CORE,
@@ -391,8 +403,20 @@ export function buildSystemPrompt(question, previousUserTexts = []) {
       : []),
   ].join("\n");
 
-  return { prompt, chunkIds: chunks.map((c) => c.id) };
+  return {
+    prompt,
+    chunkIds: chunks.map((c) => c.id),
+    followUp,
+    // A pronoun follow-up that matched no data: the reference is unclear,
+    // so the handler asks the user which project they mean instead of
+    // letting the model guess or answer "not sure" about the wrong thing.
+    needsClarification: followUp && chunks.length === 0,
+  };
 }
+
+// Sent (without an LLM call) when a follow-up reference cannot be resolved.
+export const CLARIFY_REPLY =
+  "I want to make sure I answer about the right thing. Which project do you mean? Please tell me its name, for example Get Roofed or DocMind AI, and I will answer about that one.";
 
 // ---------------------------------------------------------- message intake
 
@@ -400,7 +424,13 @@ const GREETING_PREFIX = "Hi! I'm here to help you learn about";
 
 export function sanitizeMessages(messages) {
   if (!Array.isArray(messages)) {
-    return { history: [], question: "", previousUserTexts: [] };
+    return {
+      history: [],
+      question: "",
+      previousUserTexts: [],
+      contextTexts: [],
+      questionTooLong: false,
+    };
   }
 
   const cleaned = messages
@@ -413,9 +443,14 @@ export function sanitizeMessages(messages) {
     .filter((m) => m.text && !m.text.startsWith(GREETING_PREFIX));
 
   const userMessages = cleaned.filter((m) => m.role === "user");
-  const question = (userMessages.at(-1)?.text || "").slice(0, MAX_QUESTION_CHARS);
+  const rawQuestion = userMessages.at(-1)?.text || "";
+  const question = rawQuestion.slice(0, MAX_QUESTION_CHARS);
+  const questionTooLong = rawQuestion.length > MAX_QUESTION_CHARS;
   // Last few user questions before the current one, for follow-up chains.
   const previousUserTexts = userMessages.slice(-4, -1).map((m) => m.text);
+  // Recent conversation before the current question (both sides), used to
+  // resolve pronoun references during retrieval.
+  const contextTexts = cleaned.slice(-7, -1).map((m) => m.text);
 
   // Keep only the recent tail, newest first while filling the budget.
   const tail = cleaned.slice(-MAX_HISTORY_MESSAGES);
@@ -432,7 +467,7 @@ export function sanitizeMessages(messages) {
     chars += text.length;
   }
 
-  return { history: kept, question, previousUserTexts };
+  return { history: kept, question, previousUserTexts, contextTexts, questionTooLong };
 }
 
 export const __test = { CHUNKS, CORE, buildChunks };
