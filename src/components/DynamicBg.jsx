@@ -138,24 +138,29 @@ const DynamicBg = () => {
         animateIdleBlob(".dyn-blob-2", 8, 12);
       };
 
+      let observer;
       if (!isMainPage) {
         animateIdle();
       } else {
-        // Setup triggers for each section on the main page
+        // Watch each section crossing the middle band of the viewport.
+        // IntersectionObserver stays correct when lazy sections change
+        // height after load; ScrollTrigger positions measured early
+        // went stale and the blobs stopped reacting.
+        const stateById = new Map(sectionStates.map((st) => [st.id, st]));
+        observer = new IntersectionObserver(
+          (entries) => {
+            for (const entry of entries) {
+              if (entry.isIntersecting) {
+                const state = stateById.get(`#${entry.target.id}`);
+                if (state) transitionToState(state);
+              }
+            }
+          },
+          { rootMargin: "-45% 0px -45% 0px", threshold: 0 },
+        );
         sectionStates.forEach((state) => {
           const element = document.querySelector(state.id);
-          if (element) {
-            ScrollTrigger.create({
-              trigger: element,
-              start: "top 50%",
-              end: "bottom 50%",
-              onToggle: (self) => {
-                if (self.isActive) {
-                  transitionToState(state);
-                }
-              },
-            });
-          }
+          if (element) observer.observe(element);
         });
 
         // Set initial position
@@ -169,6 +174,7 @@ const DynamicBg = () => {
       return () => {
         clearTimeout(refreshTimer1);
         clearTimeout(refreshTimer2);
+        observer?.disconnect();
       };
     },
     { scope: containerRef },

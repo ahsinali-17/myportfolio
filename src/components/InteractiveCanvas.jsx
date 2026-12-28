@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, Suspense } from "react";
 import { Canvas, useFrame } from "@react-three/fiber";
-import { BufferAttribute, BufferGeometry } from "three";
+import { BufferAttribute, BufferGeometry, CanvasTexture } from "three";
 
 // Pure mathematical sphere distribution helper to avoid external module ESM import quirks
 const generateInSphere = (count, radius) => {
@@ -18,7 +18,28 @@ const generateInSphere = (count, radius) => {
   return positions;
 };
 
+// Round soft sprite so points render as circles, not squares.
+const makeCircleTexture = () => {
+  const size = 64;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  const gradient = ctx.createRadialGradient(
+    size / 2, size / 2, 0,
+    size / 2, size / 2, size / 2,
+  );
+  gradient.addColorStop(0, "rgba(255,255,255,1)");
+  gradient.addColorStop(0.4, "rgba(255,255,255,0.9)");
+  gradient.addColorStop(1, "rgba(255,255,255,0)");
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, size, size);
+  return new CanvasTexture(canvas);
+};
+
 function ParticleStars({ color1 = "#5eead4", color2 = "#f6a66d" }) {
+  const circleTexture = useMemo(makeCircleTexture, []);
+  useEffect(() => () => circleTexture.dispose(), [circleTexture]);
   const ref1 = useRef();
   const ref2 = useRef();
 
@@ -76,6 +97,8 @@ function ParticleStars({ color1 = "#5eead4", color2 = "#f6a66d" }) {
       <points ref={ref1} geometry={geometry1} frustumCulled={false}>
         <pointsMaterial
           transparent
+          map={circleTexture}
+          alphaTest={0.01}
           color={color1}
           size={0.015}
           sizeAttenuation={true}
@@ -87,6 +110,8 @@ function ParticleStars({ color1 = "#5eead4", color2 = "#f6a66d" }) {
       <points ref={ref2} geometry={geometry2} frustumCulled={false}>
         <pointsMaterial
           transparent
+          map={circleTexture}
+          alphaTest={0.01}
           color={color2}
           size={0.02}
           sizeAttenuation={true}
