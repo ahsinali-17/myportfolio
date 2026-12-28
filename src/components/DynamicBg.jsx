@@ -107,6 +107,7 @@ const DynamicBg = () => {
     const isMainPage = !!document.querySelector("#home");
     const timers = [];
     let observer;
+    let onScroll;
 
     if (!isMainPage) {
       // Idle drift on pages without sections (e.g. /chat). Each blob
@@ -144,10 +145,44 @@ const DynamicBg = () => {
         const element = document.querySelector(state.id);
         if (element) observer.observe(element);
       });
+
+      // Scroll fallback: whichever section contains the viewport
+      // middle wins. Belt and braces alongside the observer, in case
+      // smooth-scroll/lazy layout ever stops observer entries firing
+      // on first load.
+      let currentId = "#home";
+      let ticking = false;
+      const checkSection = () => {
+        ticking = false;
+        const middle = window.innerHeight / 2;
+        for (const state of sectionStates) {
+          const element = document.querySelector(state.id);
+          if (!element) continue;
+          const rect = element.getBoundingClientRect();
+          if (rect.top <= middle && rect.bottom >= middle) {
+            if (state.id !== currentId) {
+              currentId = state.id;
+              applyState(state);
+            }
+            break;
+          }
+        }
+      };
+      onScroll = () => {
+        if (!ticking) {
+          ticking = true;
+          requestAnimationFrame(checkSection);
+        }
+      };
+      window.addEventListener("scroll", onScroll, { passive: true });
+      // Sections lazy-load and grow; re-check once they have settled.
+      timers.push(setTimeout(checkSection, 1500));
+      timers.push(setTimeout(checkSection, 3500));
     }
 
     return () => {
       observer?.disconnect();
+      if (onScroll) window.removeEventListener("scroll", onScroll);
       timers.forEach(clearTimeout);
     };
   }, []);
